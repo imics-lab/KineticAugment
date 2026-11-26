@@ -71,4 +71,6 @@ Run with `pytest tests/` from the repo root.
 | `test_lab_docs.py` | Tests that every Lab file is in its folder index, AGENTS.md lists the indexes, the setup page is a plain classic page, and the Lab doc is linked |
 | `test_lab_yaml_edit.py` | Builds the Save button's YAML in Node for every lab entry (all knobs moved) and checks each loads with `validate_profile_text`, carries the edits, writes only moved knobs (no demo overrides or `mode_weights`, Ruling R18), keeps every line and comment; skips without `node` |
 | `js/` | Node tests for the Lab page's scripts and their fixture writer (see `js/index.md`) |
+| `validation_helpers.py` | `make_snapshot(name, ...)`: runs one chain entry on the synthetic clip and returns its `StepSnapshot` and `CheckContext` for the validation check tests |
+| `test_validation_scene.py` | Scene checks: each entry passes on the synthetic clip; fault injection (body-only scale, mirror without side swap, pixel-offset uncentre, wrong yaw, missing hand) |
 | `index.md` | This index |
