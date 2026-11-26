@@ -71,8 +71,9 @@ Run with `pytest tests/` from the repo root.
 | `test_lab_docs.py` | Tests that every Lab file is in its folder index, AGENTS.md lists the indexes, the setup page is a plain classic page, and the Lab doc is linked |
 | `test_lab_yaml_edit.py` | Builds the Save button's YAML in Node for every lab entry (all knobs moved) and checks each loads with `validate_profile_text`, carries the edits, writes only moved knobs (no demo overrides or `mode_weights`, Ruling R18), keeps every line and comment; skips without `node` |
 | `js/` | Node tests for the Lab page's scripts and their fixture writer (see `js/index.md`) |
-| `validation_helpers.py` | `make_snapshot(name, ...)`: runs one chain entry on the synthetic clip and returns its `StepSnapshot` and `CheckContext` for the validation check tests |
+| `validation_helpers.py` | `make_snapshot(name, ...)`: runs one chain entry (after optional `preceding` entries) on the synthetic clip and returns its `StepSnapshot` and `CheckContext` for the validation check tests |
 | `test_validation_scene.py` | Scene checks: each entry passes on the synthetic clip; fault injection (body-only scale, mirror without side swap, pixel-offset uncentre, wrong yaw, missing hand) |
 | `test_validation_body.py` | Body checks: each entry passes on the synthetic and pilot clips; fault injection (stretched bone, moved fingers, wrong factor / offset, wrists moved, bad recorded wrist movement) |
 | `test_validation_hands_face.py` | Finger and face checks: each entry passes on the synthetic and pilot clips; fault injection (wrong flexion angle or sign, stretched bone, handshape class change, fallback not identity, moved jaw blendshape, moved rigid face point) |
+| `test_validation_timing.py` | Temporal checks: each entry passes (all warp modes, all frame-drop fills, hand dropout, dropout after a frame drop); fault injection (wrong length or duration, 300 ms gap, unsorted keep, wrong frames, run on an undetected frame, too long, unmasked); every chain entry is registered |
 | `index.md` | This index |
