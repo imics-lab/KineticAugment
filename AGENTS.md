@@ -133,6 +133,7 @@ Augmentation Lab: `kinetic-lab` starts a local web page for comparing augmentati
 - [`docs/media/v1_2_hands/index.md`](docs/media/v1_2_hands/index.md)
 - [`docs/research-guide/index.md`](docs/research-guide/index.md)
 - [`docs/superpowers/index.md`](docs/superpowers/index.md)
+- [`docs/superpowers/plans/index.md`](docs/superpowers/plans/index.md)
 - [`docs/superpowers/specs/index.md`](docs/superpowers/specs/index.md)
 - [`examples/index.md`](examples/index.md)
 - [`models/index.md`](models/index.md)
