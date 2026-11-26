@@ -3,6 +3,9 @@
 Status: proposed design, reviewed by Claude Opus 5.5. No new validators or tests have
 been implemented as part of this proposal.
 
+Implemented as `src/kinetic_augment/validation/`; design in
+[`docs/superpowers/specs/2026-11-17-augmentation-validation-design.md`](superpowers/specs/2026-11-17-augmentation-validation-design.md).
+
 ## Outcome and scope
 
 Give each augmentation reproducible evidence about implementation correctness, observation

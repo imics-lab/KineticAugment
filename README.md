@@ -317,6 +317,23 @@ Then open <http://localhost:8765/#clip=20983> (round trip) or
 gives every step, the model files needed, how to check each step worked, and fixes for common
 problems.
 
+## Validating generated samples
+
+Generate samples with a manifest, then validate them (needs the SMPL-X models and cached landmarks):
+
+```bash
+python scripts/generate_samples.py --profile configs/slr_week4_default.yaml --clips 01991 \
+    --landmark-dir data/test_output --out runs/demo --variants 2 --base-seed 7
+python scripts/validate_samples.py runs/demo
+```
+
+Every sample is replayed from the manifest (the stored source clip, the recorded draws and the
+resolved profile; the YAML is not read again) and each augmentation's own checks run on it. Reports
+go to `runs/demo/validation/` (`<sample_id>.json`, `summary.json`, `summary.md`). A sample's status is
+the worst of its checks: PASS, NOT EVALUATED (a check could not measure, never a pass), REVIEW (a
+human should look) or FAIL (exit code 1). PASS means each augmentation did what it claims; it does
+not mean the sample is good for training. See `src/kinetic_augment/validation/`.
+
 ## Augmentation Lab
 
 The Lab is a web page for comparing augmentations side by side with live or precomputed knobs.

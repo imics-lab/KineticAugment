@@ -3,6 +3,7 @@
 from .replay import ReplayResult, replay
 from .results import CheckResult, Status, compare_draws, to_jsonable, worst
 from .snapshots import PARTS, CheckContext, StepSnapshot, fingerprint, part_points
+from .validate import validate_run, validate_sample
 
 __all__ = [
     "CheckResult",
@@ -17,4 +18,6 @@ __all__ = [
     "part_points",
     "ReplayResult",
     "replay",
+    "validate_run",
+    "validate_sample",
 ]
