@@ -6,6 +6,7 @@ import pytest
 from kinetic_augment.augmentations.face import (
     BLENDSHAPE_GROUPS,
     SIDES,
+    BlinkInsertion,
     ExpressionJitter,
     face_geometry,
 )
@@ -444,3 +445,94 @@ def test_range_validation():
     with pytest.raises(ValueError):
         ExpressionJitter({"mouth_jaw": {"scale": [1.2, 0.8]}})
     ExpressionJitter({"brows": {"sigma_mm": 0.0, "truncate_mm": 0.0}})
+
+
+def _blink_apply(aug, clip, blinks):
+    return aug.apply(clip, {"blinks": blinks}, None)
+
+
+def test_blink_midpoint_closes_upper_lid_onto_lower_lid():
+    aug = BlinkInsertion()
+    clip = _clip(frames=40)
+    geo = face_geometry(clip.face_local, clip.face_valid)
+    out = _blink_apply(aug, clip, [[10, 7]])  # odd length: t = 3 is the exact midpoint
+    for s in range(2):
+        up, lo = geo.upper_lid[s], geo.lower_lid[s]
+        gap = (out.face_local[13, up].mean(0) - out.face_local[13, lo].mean(0)) @ geo.y
+        assert abs(gap) < 2e-4
+        start_gap = (clip.face_local[13, up].mean(0) - clip.face_local[13, lo].mean(0)) @ geo.y
+        assert start_gap > 1e-3
+        assert np.allclose(out.face_local[13, lo], clip.face_local[13, lo])
+    assert out.blendshapes[13, NAMES.index("eyeBlinkLeft")] == pytest.approx(1.0)
+    assert out.blendshapes[13, NAMES.index("eyeBlinkRight")] == pytest.approx(1.0)
+
+
+def test_blink_changes_nothing_outside_blinks():
+    aug = BlinkInsertion()
+    clip = _clip(frames=40)
+    out = _blink_apply(aug, clip, [[10, 7]])
+    keep = np.r_[0:10, 17:40]
+    assert _same(out.face_local[keep], clip.face_local[keep])
+    assert _same(out.blendshapes[keep], clip.blendshapes[keep])
+    assert _same(out.face_local[10], clip.face_local[10])  # closure is 0 at the ends
+
+
+def test_blink_scores_take_max():
+    aug = BlinkInsertion()
+    clip = _clip(frames=40)
+    clip.blendshapes[13, NAMES.index("eyeBlinkLeft")] = 0.99
+    clip.blendshapes[10, NAMES.index("eyeBlinkLeft")] = 0.5
+    out = _blink_apply(aug, clip, [[10, 7]])
+    assert out.blendshapes[10, NAMES.index("eyeBlinkLeft")] == 0.5
+    assert out.blendshapes[13, NAMES.index("eyeBlinkLeft")] == pytest.approx(1.0)
+
+
+def test_blinks_avoid_invalid_frames_and_respect_gap():
+    valid = np.ones(120, dtype=bool)
+    valid[30:50] = False
+    valid[90:92] = False
+    clip = _clip(frames=120, valid=valid)
+    aug = BlinkInsertion({"count": [2, 2], "duration_ms": [100, 300], "min_gap_ms": 300})
+    gap = int(np.ceil(300 * clip.fps / 1000))
+    for seed in range(40):
+        draw = aug.sample(np.random.default_rng(seed), clip, None)
+        blinks = draw["blinks"]
+        for s, length in blinks:
+            assert length >= 2
+            assert valid[s : s + length].all()
+        for (s0, l0), (s1, _) in zip(blinks, blinks[1:]):
+            assert s1 - (s0 + l0) >= gap
+        out = aug.apply(clip, draw, None)
+        assert np.isfinite(out.face_local[valid]).all()
+        assert np.isnan(out.face_local[~valid]).all()
+
+
+def test_blink_count_and_skip_when_no_room():
+    clip = _clip(frames=60)
+    aug = BlinkInsertion({"count": [0, 2]})
+    counts = {len(aug.sample(np.random.default_rng(s), clip, None)["blinks"]) for s in range(60)}
+    assert counts == {0, 1, 2}
+    short = _clip(frames=4)
+    full = BlinkInsertion({"count": [2, 2], "duration_ms": [300, 300]})
+    assert full.sample(np.random.default_rng(0), short, None)["blinks"] == []
+
+
+def test_blink_identity_and_no_face_fallback():
+    aug = BlinkInsertion()
+    clip = _clip(frames=20)
+    assert aug.identity_draw() == {"blinks": []}
+    assert aug.apply(clip, aug.identity_draw(), None) is clip
+    none = _clip(frames=20, valid=np.zeros(20, dtype=bool))
+    draw = aug.sample(np.random.default_rng(0), none, None)
+    assert draw["blinks"] == [] and draw["fallback"] == "no_face_frames"
+    draw = {"blinks": [[2, 5]]}
+    assert aug.apply(none, draw, None) is none and draw["fallback"] == "no_face_frames"
+
+
+def test_blink_range_validation():
+    with pytest.raises(ValueError):
+        BlinkInsertion({"count": [0.5, 2]})
+    with pytest.raises(ValueError):
+        BlinkInsertion({"count": [3, 1]})
+    with pytest.raises(ValueError):
+        BlinkInsertion({"bogus": 1})

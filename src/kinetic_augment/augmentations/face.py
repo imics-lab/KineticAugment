@@ -376,3 +376,106 @@ class ExpressionJitter(ClipAugmentation):
             "mouth_scale": 1.0,
             "noise_mm": None,
         }
+
+
+@AugmentationRegistry.register("face.blinks")
+class BlinkInsertion(ClipAugmentation):
+    """Insert 0 to 2 blinks: the upper eyelids close onto the lower lids and back, per clip."""
+
+    key = "blinks"
+    regions = ("face",)
+    DEFAULT_RANGES = {
+        "count": [0, 2],
+        "duration_ms": [100, 300],
+        "min_gap_ms": 300,
+    }
+
+    def __init__(self, ranges: Optional[Dict[str, Any]] = None, probability: float = 1.0):
+        super().__init__(ranges=ranges, probability=probability)
+        count = self.ranges["count"]
+        if (
+            not isinstance(count, (list, tuple))
+            or len(count) != 2
+            or not all(isinstance(c, (int, np.integer)) and not isinstance(c, bool) for c in count)
+            or not 0 <= count[0] <= count[1]
+        ):
+            raise ValueError(f"count must be [lo, hi] with 0 <= lo <= hi integers, got {count!r}")
+        spec = parse_range(self.ranges["duration_ms"])
+        if spec.lo <= 0:
+            raise ValueError(f"duration_ms must be > 0, got {spec.lo!r}")
+        if float(self.ranges["min_gap_ms"]) < 0:
+            raise ValueError(f"min_gap_ms must be >= 0, got {self.ranges['min_gap_ms']!r}")
+
+    def sample(self, rng: np.random.Generator, clip: ClipData, ctx: Any) -> Dict[str, Any]:
+        valid = np.asarray(clip.face_valid, dtype=bool)
+        lo, hi = (int(c) for c in self.ranges["count"])
+        n = int(rng.integers(lo, hi + 1))
+        spec = parse_range(self.ranges["duration_ms"])
+        fps = float(clip.fps)
+        gap = int(np.ceil(float(self.ranges["min_gap_ms"]) * fps / 1000.0))
+        total = len(valid)
+        placed: list = []
+        for _ in range(n):
+            length = max(2, int(round(spec.draw(rng) * fps / 1000.0)))
+            ok = np.zeros(max(total - length + 1, 0), dtype=bool)
+            for s in range(len(ok)):
+                ok[s] = bool(valid[s : s + length].all())
+            for s0, l0 in placed:
+                for s in range(len(ok)):
+                    if s < s0 + l0 + gap and s0 < s + length + gap:
+                        ok[s] = False
+            starts = np.flatnonzero(ok)
+            if len(starts) == 0:
+                continue  # does not fit: skip
+            placed.append((int(rng.choice(starts)), length))
+        draw: Dict[str, Any] = {"blinks": [[s, l] for s, l in sorted(placed)]}
+        if not valid.any():
+            draw["fallback"] = "no_face_frames"
+        return draw
+
+    def apply(self, target: ClipData, draw: Dict[str, Any], ctx: ChainContext) -> ClipData:
+        valid = np.asarray(target.face_valid, dtype=bool)
+        if not valid.any():
+            draw.setdefault("fallback", "no_face_frames")
+            return target
+        blinks = draw.get("blinks") or []
+        if not blinks:
+            return target
+        geo = face_geometry(target.face_local, valid)
+        fields = []
+        for s in range(2):
+            f = geo.field(geo.upper_lid[s], _LID_RADIUS_M)
+            f[geo.lower_lid[s]] = 0.0  # the lower lid stays put
+            f = f * (geo.side == s)
+            share = float(f[geo.upper_lid[s]].mean()) if len(geo.upper_lid[s]) else 0.0
+            # rigid points (the eye corners) stay put, so the rest of the upper lid moves
+            # 1 / share times as far: its centroid then closes exactly onto the lower lid's
+            fields.append(f / share if share > 0 else f)
+        face = np.array(target.face_local, dtype=np.float64, copy=True)
+        scores = np.array(target.blendshapes, dtype=np.float64, copy=True)
+        names = list(target.blendshape_names)
+        cols = [names.index(n) for n in ("eyeBlinkLeft", "eyeBlinkRight") if n in names]
+        n_frames = face.shape[0]
+        for start, length in blinks:
+            start, length = int(start), int(length)
+            t = np.arange(length)
+            closure = 0.5 - 0.5 * np.cos(2.0 * np.pi * t / (length - 1))
+            for k in range(length):
+                fr = start + k
+                if fr >= n_frames or not valid[fr]:
+                    continue
+                c = float(closure[k])
+                for s in range(2):
+                    up, lo = geo.upper_lid[s], geo.lower_lid[s]
+                    if not len(up) or not len(lo):
+                        continue
+                    aperture = float(
+                        (face[fr, up].mean(axis=0) - face[fr, lo].mean(axis=0)) @ geo.y
+                    )
+                    face[fr] += -c * max(aperture, 0.0) * fields[s][:, None] * geo.y[None, :]
+                for j in cols:
+                    scores[fr, j] = max(scores[fr, j], c)
+        return target.replace(face_local=face, blendshapes=scores)
+
+    def identity_draw(self) -> Dict[str, Any]:
+        return {"blinks": []}
