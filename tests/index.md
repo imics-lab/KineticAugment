@@ -74,4 +74,5 @@ Run with `pytest tests/` from the repo root.
 | `validation_helpers.py` | `make_snapshot(name, ...)`: runs one chain entry on the synthetic clip and returns its `StepSnapshot` and `CheckContext` for the validation check tests |
 | `test_validation_scene.py` | Scene checks: each entry passes on the synthetic clip; fault injection (body-only scale, mirror without side swap, pixel-offset uncentre, wrong yaw, missing hand) |
 | `test_validation_body.py` | Body checks: each entry passes on the synthetic and pilot clips; fault injection (stretched bone, moved fingers, wrong factor / offset, wrists moved, bad recorded wrist movement) |
+| `test_validation_hands_face.py` | Finger and face checks: each entry passes on the synthetic and pilot clips; fault injection (wrong flexion angle or sign, stretched bone, handshape class change, fallback not identity, moved jaw blendshape, moved rigid face point) |
 | `index.md` | This index |

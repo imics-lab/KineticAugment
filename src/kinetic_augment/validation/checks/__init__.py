@@ -70,4 +70,4 @@ def run_step(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
 __all__ = ["CHECKS", "Registration", "register", "run_step", "universal"]
 
 
-from . import body, scene  # noqa: E402,F401
+from . import body, hands_face, scene  # noqa: E402,F401
