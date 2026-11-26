@@ -58,8 +58,14 @@ class FrameFitter:
         self.body_skeleton = skeleton.shaped(self.betas)
 
     @classmethod
-    def for_frames(cls, frames: List[Frame], model_dir: str = "models") -> "FrameFitter":
-        skeleton = SMPLXSkeleton(model_dir)
+    def for_frames(
+        cls,
+        frames: List[Frame],
+        model_dir: str = "models",
+        skeleton: Optional[SMPLXSkeleton] = None,
+    ) -> "FrameFitter":
+        """Fitter with this clip's body shape; pass ``skeleton`` to reuse a loaded SMPL-X model."""
+        skeleton = skeleton if skeleton is not None else SMPLXSkeleton(model_dir)
         landmarks = np.stack([f.body for f in frames])
         validity = np.stack([f.body_valid for f in frames])
         betas = fit_shape(landmarks, validity, skeleton)

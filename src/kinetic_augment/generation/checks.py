@@ -138,6 +138,40 @@ def _bend(rot: np.ndarray, axis: np.ndarray) -> float:
     return float(np.hypot(sw[1], sw[2]))
 
 
+def joint_speed(
+    j: int, fit: FrameFit, prev: Optional[FrameFit], axes: np.ndarray, dt: float
+) -> Optional[float]:
+    """Angular speed of joint ``j`` since ``prev`` (rad/s); bend change for hand joints.
+
+    None when there is no previous frame or the joint is not fitted in both.
+    """
+    if prev is None or not (_part_ok(fit, j) and _part_ok(prev, j)):
+        return None
+    if is_bend_joint(j):
+        return abs(_bend(fit.rotations[j], axes[j]) - _bend(prev.rotations[j], axes[j])) / dt
+    return float(relative_angle(prev.rotations[j][None], fit.rotations[j][None])[0]) / dt
+
+
+def joint_accel(
+    j: int,
+    fit: FrameFit,
+    prev: Optional[FrameFit],
+    prev2: Optional[FrameFit],
+    axes: np.ndarray,
+    dt: float,
+) -> Optional[float]:
+    """Angular acceleration of joint ``j`` over three frames; None if any is not fitted."""
+    if prev is None or prev2 is None or not all(_part_ok(f, j) for f in (fit, prev, prev2)):
+        return None
+    if is_bend_joint(j):
+        b0, b1, b2 = (_bend(f.rotations[j], axes[j]) for f in (prev2, prev, fit))
+        return abs((b2 - b1) - (b1 - b0)) / dt**2
+    r0, r1, r2 = (Rotation.from_rotvec(f.rotations[j]) for f in (prev2, prev, fit))
+    w1 = (r0.inv() * r1).as_rotvec() / dt
+    w2 = (r1.inv() * r2).as_rotvec() / dt
+    return float(np.linalg.norm(w2 - w1)) / dt
+
+
 def check_frame(
     fit: FrameFit, history: List[FrameFit], dt: float, limits: Limits
 ) -> List[Violation]:
@@ -181,30 +215,12 @@ def check_frame(
                 out.append(Violation("angle", part, j, axis, float(vals[k]), lo))
 
     for j, lim in limits.speed.items():
-        if prev is None or not (_part_ok(fit, j) and _part_ok(prev, j)):
-            continue
-        if is_bend_joint(j):
-            v = abs(
-                _bend(fit.rotations[j], limits.axes[j]) - _bend(prev.rotations[j], limits.axes[j])
-            )
-            v /= dt
-        else:
-            v = float(relative_angle(prev.rotations[j][None], fit.rotations[j][None])[0]) / dt
-        if v > lim:
-            out.append(Violation("speed", joint_part(j), j, None, float(v), lim))
+        v = joint_speed(j, fit, prev, limits.axes, dt)
+        if v is not None and v > lim:
+            out.append(Violation("speed", joint_part(j), j, None, v, lim))
 
     for j, lim in limits.accel.items():
-        if prev2 is None or not all(_part_ok(f, j) for f in (fit, prev, prev2)):
-            continue
-        if is_bend_joint(j):
-            ax = limits.axes[j]
-            b0, b1, b2 = (_bend(f.rotations[j], ax) for f in (prev2, prev, fit))
-            a = abs((b2 - b1) - (b1 - b0)) / dt**2
-        else:
-            r0, r1, r2 = (Rotation.from_rotvec(f.rotations[j]) for f in (prev2, prev, fit))
-            w1 = (r0.inv() * r1).as_rotvec() / dt
-            w2 = (r1.inv() * r2).as_rotvec() / dt
-            a = float(np.linalg.norm(w2 - w1)) / dt
-        if a > lim:
-            out.append(Violation("accel", joint_part(j), j, None, float(a), lim))
+        a = joint_accel(j, fit, prev, prev2, limits.axes, dt)
+        if a is not None and a > lim:
+            out.append(Violation("accel", joint_part(j), j, None, a, lim))
     return out
