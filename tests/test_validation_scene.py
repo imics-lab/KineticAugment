@@ -189,3 +189,12 @@ def test_run_step_tolerates_diagnostic_draw_keys():
     snapshot, ctx = make_snapshot("scene.uncentre")
     assert "image_shift" in snapshot.draw
     assert checks.CHECKS["scene.uncentre"].bounds(snapshot.draw, ctx)
+
+
+def test_uncentre_missing_image_shift_fails():
+    snapshot, ctx = make_snapshot("scene.uncentre", draw_overrides={"u": [0.9, 0.1]})
+    draw = {k: v for k, v in snapshot.draw.items() if k != "image_shift"}
+    bad = dataclasses.replace(snapshot, draw=draw)
+    result = _check(bad, ctx)["image_shift"]
+    assert result.status == Status.FAIL
+    assert "no image_shift recorded" in result.reason

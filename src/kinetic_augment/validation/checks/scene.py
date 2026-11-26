@@ -294,16 +294,18 @@ def check_uncentre(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResul
     delta = (ia - ib)[valid]  # (M, 3): x, y, z
     shift = np.asarray(snapshot.draw.get("image_shift", [np.nan, np.nan]), dtype=np.float64)
     problems = []
-    if not np.isfinite(shift).all():
-        shift = np.median(delta[:, :2], axis=0)
-        problems_note = "no image_shift recorded; the measured median is the reference"
+    have_shift = bool(np.isfinite(shift).all())
+    spread = float("nan")
+    if have_shift:
+        spread = float(np.abs(delta[:, :2] - shift).max())
+        if not (spread <= EXACT_TOL):
+            problems.append(
+                f"image points move by {spread:.3g} away from the shift {shift.tolist()}"
+            )
     else:
-        problems_note = None
-    spread = float(np.abs(delta[:, :2] - shift).max())
+        problems.append("no image_shift recorded")
     z_change = float(np.abs(delta[:, 2]).max())
-    if spread > EXACT_TOL:
-        problems.append(f"image points move by {spread:.3g} away from the shift {shift.tolist()}")
-    if z_change > EXACT_TOL:
+    if not (z_change <= EXACT_TOL):
         problems.append(f"image z changed by {z_change:.3g}")
     # independent cross-check: the world translation, seen through the camera scale
     wb, wa, wvalid = _pool(before, after, "world")
@@ -311,15 +313,21 @@ def check_uncentre(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResul
     if camera is not None and wb is not None and wvalid.any():
         move = (wa - wb)[wvalid]
         derived = np.median(move[:, :2], axis=0) * np.asarray(camera.scale, dtype=np.float64)
-        gap = float(np.abs(derived - shift).max())
-        if gap > EXACT_TOL:
+        if not have_shift:
+            problems.append(f"world translation x camera scale gives {derived.tolist()}")
+        elif not (float(np.abs(derived - shift).max()) <= EXACT_TOL):
             problems.append(
                 f"world translation x camera scale gives {derived.tolist()}, not the "
                 f"recorded shift {shift.tolist()}"
             )
     status = Status.FAIL if problems else Status.PASS
-    reason = "; ".join(problems) if problems else problems_note
-    results.append(CheckResult(names["image_shift"], status, spread, "", EXACT_TOL, reason=reason))
+    reason = "; ".join(problems) if problems else None
+    results.append(
+        CheckResult(
+            names["image_shift"], status, None if np.isnan(spread) else spread, "", EXACT_TOL,
+            reason=reason,
+        )  # fmt: skip
+    )
 
     # the promise: hand points in frame before stay in frame
     hb, ha, hvalid = _pool(before, after, "image", _HAND_PARTS)
