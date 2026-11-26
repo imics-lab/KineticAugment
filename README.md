@@ -332,7 +332,9 @@ resolved profile; the YAML is not read again) and each augmentation's own checks
 go to `runs/demo/validation/` (`<sample_id>.json`, `summary.json`, `summary.md`). A sample's status is
 the worst of its checks: PASS, NOT EVALUATED (a check could not measure, never a pass), REVIEW (a
 human should look) or FAIL (exit code 1). PASS means each augmentation did what it claims; it does
-not mean the sample is good for training. See `src/kinetic_augment/validation/`.
+not mean the sample is good for training. `summary.md` reports each entry's own checks apart from
+the universal checks (range, missingness, coverage, untouched parts) and lists every NOT EVALUATED
+and REVIEW result by check and reason. See `src/kinetic_augment/validation/`.
 
 ## Augmentation Lab
 

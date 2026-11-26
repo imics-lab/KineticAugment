@@ -22,6 +22,13 @@ from .replay import replay
 from .results import CheckResult, Status, to_jsonable, worst
 
 _ORDER = (Status.FAIL, Status.REVIEW, Status.NOT_EVALUATED, Status.PASS)
+# Checks every entry gets from `run_step` (the rest are the entry's own).
+_UNIVERSAL = ("no_mutation", "draw_in_range", "missingness", "coverage", "untouched_parts")
+
+
+def _is_universal(check_name: str, entry: str) -> bool:
+    rest = check_name[len(entry) + 1 :] if check_name.startswith(entry + ".") else check_name
+    return rest.split(".")[0] in _UNIVERSAL
 
 
 def _failed_report(record: ManifestRecord, exc: BaseException) -> Dict[str, Any]:
@@ -46,6 +53,8 @@ def validate_sample(record: ManifestRecord, run_dir: Path, skeleton) -> Dict[str
         ctx = dataclasses.replace(result.context, ranges=result.ranges[snapshot.name])
         step_checks: List[CheckResult] = run_step(snapshot, ctx)
         status = worst(c.status for c in step_checks)
+        own = [c.status for c in step_checks if not _is_universal(c.name, snapshot.name)]
+        uni = [c.status for c in step_checks if _is_universal(c.name, snapshot.name)]
         statuses.append(status)
         steps.append(
             {
@@ -53,6 +62,8 @@ def validate_sample(record: ManifestRecord, run_dir: Path, skeleton) -> Dict[str
                 "gated": bool(snapshot.gated),
                 "fallback": snapshot.fallback,
                 "status": status.value,
+                "own_status": worst(own).value if own else None,
+                "universal_status": worst(uni).value if uni else None,
                 "checks": [c.to_dict() for c in step_checks],
             }
         )
@@ -72,25 +83,51 @@ def _summarise(reports: List[Dict[str, Any]]) -> Dict[str, Any]:
     by_entry: Dict[str, Dict[str, Any]] = {}
     errors: Dict[str, str] = {}
     by_check: Dict[str, Counter] = {}
+    attention: Dict[Any, int] = {}
+
+    def note(check: Dict[str, Any]) -> None:
+        if check["status"] in (Status.NOT_EVALUATED.value, Status.REVIEW.value):
+            key = (check["name"], check["status"], str(check.get("reason") or ""))
+            attention[key] = attention.get(key, 0) + 1
+
     for report in reports:
         by_status[report["status"]] += 1
         if report.get("reason"):
             errors[report["sample_id"]] = str(report["reason"]).splitlines()[0]
         for check in report["replay"]:
             by_check.setdefault(check["name"], Counter())[check["status"]] += 1
+            note(check)
         for step in report["steps"]:
-            entry = by_entry.setdefault(step["name"], {"status": Counter(), "applied": 0})
+            entry = by_entry.setdefault(
+                step["name"],
+                {"status": Counter(), "own": Counter(), "universal": Counter(), "applied": 0},
+            )
             entry["status"][step["status"]] += 1
+            if step.get("own_status"):
+                entry["own"][step["own_status"]] += 1
+            if step.get("universal_status"):
+                entry["universal"][step["universal_status"]] += 1
             entry["applied"] += 0 if step["gated"] else 1
             for check in step["checks"]:
                 by_check.setdefault(check["name"], Counter())[check["status"]] += 1
+                note(check)
     return {
         "schema_version": SCHEMA_VERSION,
         "samples": len(reports),
         "by_status": dict(by_status),
         "by_entry": {
-            k: {"status": dict(v["status"]), "applied": v["applied"]} for k, v in by_entry.items()
+            k: {
+                "status": dict(v["status"]),
+                "own_status": dict(v["own"]),
+                "universal_status": dict(v["universal"]),
+                "applied": v["applied"],
+            }
+            for k, v in by_entry.items()
         },
+        "attention": [
+            {"check": n, "status": st, "reason": r or None, "count": c}
+            for (n, st, r), c in sorted(attention.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
         "by_check": {k: dict(v) for k, v in by_check.items()},
         "errors": errors,
         "failed": [r["sample_id"] for r in reports if r["status"] == Status.FAIL.value],
@@ -118,10 +155,27 @@ def _markdown(summary: Dict[str, Any]) -> str:
         lines += ["Samples that could not be validated:", ""]
         lines += [f"- {sid}: {reason}" for sid, reason in summary["errors"].items()]
         lines += [""]
-    lines += ["| Entry | Samples | Applied (not gated) |", "|---|---|---|"]
     lines += [
-        f"| {n} | {_cell(c['status'])} | {c['applied']} |" for n, c in summary["by_entry"].items()
+        "Own checks are the entry's own measurements; universal checks are the range, "
+        "missingness, coverage and untouched-part checks every entry gets. Overall is the worst "
+        "of both.",
+        "",
+        "| Entry | Own checks | Universal checks | Overall | Applied (not gated) |",
+        "|---|---|---|---|---|",
     ]
+    lines += [
+        f"| {n} | {_cell(c.get('own_status', {}))} | {_cell(c.get('universal_status', {}))} "
+        f"| {_cell(c['status'])} | {c['applied']} |"
+        for n, c in summary["by_entry"].items()
+    ]
+    if summary.get("attention"):
+        lines += ["", "NOT EVALUATED and REVIEW results by check and reason:", ""]
+        lines += ["| Check | Status | Reason | Count |", "|---|---|---|---|"]
+        lines += [
+            f"| {a['check']} | {a['status']} | {(a['reason'] or '').replace('|', '/')} "
+            f"| {a['count']} |"
+            for a in summary["attention"]
+        ]
     lines += ["", "| Check | Samples |", "|---|---|"]
     lines += [f"| {n} | {_cell(c)} |" for n, c in summary["by_check"].items()]
     return "\n".join(lines) + "\n"

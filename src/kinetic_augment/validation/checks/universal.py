@@ -127,7 +127,13 @@ def coverage(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
         inside = _in_frame(points)
         total = int(valid.sum())
         if total == 0:
-            results.append(_not_evaluated(name, "no valid points"))
+            absent_before = False
+            if before is not None:
+                b_pts, b_valid = part_points(before, part, "image")
+                absent_before = b_pts is not None and not bool(b_valid.any())
+            results.append(
+                _not_evaluated(name, "part absent in source" if absent_before else "no valid points")
+            )
             continue
         n_in = int((valid & inside).sum())
         value = 100.0 * n_in / total

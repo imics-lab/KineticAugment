@@ -53,6 +53,8 @@ def test_generate_then_validate_passes(tmp_path):
     assert list(summary["by_entry"]) == enabled
     for name, per_entry in summary["by_entry"].items():
         assert sum(per_entry["status"].values()) == 2, name
+        assert sum(per_entry["own_status"].values()) == 2, name
+        assert sum(per_entry["universal_status"].values()) == 2, name
         assert per_entry["applied"] == 2, name  # probability 1: never gated
     for sid in manifest:
         report = json.loads((tmp_path / "validation" / f"{sid}.json").read_text())
@@ -65,6 +67,9 @@ def test_generate_then_validate_passes(tmp_path):
         assert sum(per_check.values()) == 2, check
     text = (tmp_path / "validation" / "summary.md").read_text()
     assert "does not mean a sample is good for training" in text
+    assert "| Own checks | Universal checks |" in text
+    for row in summary["attention"]:
+        assert row["status"] in ("NOT EVALUATED", "REVIEW") and row["count"] >= 1
 
 
 @requires_smplx

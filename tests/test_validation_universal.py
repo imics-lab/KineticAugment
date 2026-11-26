@@ -230,3 +230,17 @@ def test_unregistered_name_fails():
     assert results[0].name == "nobody.home.registered"
     assert results[0].status == Status.FAIL
     assert results[0].reason == "no check registered"
+
+
+def test_coverage_part_absent_in_source():
+    before = make_outputs()
+    before.hand_valid[:, 1] = False
+    after = make_outputs()
+    after.hand_valid[:, 1] = False
+    right = _coverage(before, after)[f"{NAME}.coverage.right_hand"]
+    assert right.status == Status.NOT_EVALUATED
+    assert right.reason == "part absent in source"
+    only_after = make_outputs()
+    only_after.hand_valid[:, 1] = False
+    left_gone = _coverage(make_outputs(), only_after)[f"{NAME}.coverage.right_hand"]
+    assert left_gone.reason == "no valid points"
