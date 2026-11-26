@@ -405,3 +405,74 @@ class HandDropout(ClipAugmentation):
 
     def identity_draw(self) -> Dict[str, Any]:
         return {"start_rate": 0.0, "runs": []}
+
+
+@AugmentationRegistry.register("temporal.face_dropout")
+class FaceDropout(ClipAugmentation):
+    """
+    Runs of missing face detections: NaN face rows and `face_valid` false.
+
+    Like `HandDropout` for the one face stream: `start_rate` is per output frame, runs start on and
+    extend over valid face frames only.
+    """
+
+    key = "face_dropout"
+    stage = "outputs"
+    regions = ("temporal",)
+    DEFAULT_RANGES = {"start_rate": [0.0, 0.03], "run_length_mean": 3.0, "max_run_frames": 10}
+
+    def __init__(self, ranges: Optional[Dict[str, Any]] = None, probability: float = 1.0):
+        super().__init__(ranges=ranges, probability=probability)
+        parse_range(self.ranges["start_rate"])
+        if float(self.ranges["run_length_mean"]) < 1.0:
+            raise ValueError("run_length_mean must be >= 1")
+        if int(self.ranges["max_run_frames"]) < 1:
+            raise ValueError("max_run_frames must be >= 1")
+
+    def sample(self, rng: np.random.Generator, clip: Any, ctx: Any) -> Dict[str, Any]:
+        valid = np.asarray(clip.face_valid, dtype=bool)
+        count = valid.shape[0]
+        rate = float(parse_range(self.ranges["start_rate"]).draw(rng))
+        starts = rng.random(count)
+        lengths = rng.geometric(1.0 / float(self.ranges["run_length_mean"]), size=count)
+        cap = int(self.ranges["max_run_frames"])
+        runs: List[List[int]] = []
+        t = 0
+        while t < count:
+            if valid[t] and starts[t] < rate:
+                length = min(int(lengths[t]), cap)
+                end = t + 1
+                while end < min(t + length, count) and valid[end]:
+                    end += 1
+                runs.append([t, end - t])
+                t = end
+            else:
+                t += 1
+        return {"start_rate": rate, "runs": runs}
+
+    def apply(self, target: Any, draw: Dict[str, Any], ctx: Any) -> Any:
+        runs = draw.get("runs") or []
+        if not runs:
+            return target
+        face_world = target.face_world.copy()
+        face_image = None if target.face_image is None else target.face_image.copy()
+        blendshapes = target.blendshapes.copy()
+        face_valid = target.face_valid.copy()
+        for start, length in runs:
+            sl = slice(int(start), int(start) + int(length))
+            face_world[sl] = np.nan
+            if face_image is not None:
+                face_image[sl] = np.nan
+            blendshapes[sl] = np.nan
+            face_valid[sl] = False
+        draw["masked_face_frames"] = int(sum(r[1] for r in runs))
+        return dataclasses.replace(
+            target,
+            face_world=face_world,
+            face_image=face_image,
+            blendshapes=blendshapes,
+            face_valid=face_valid,
+        )
+
+    def identity_draw(self) -> Dict[str, Any]:
+        return {"start_rate": 0.0, "runs": []}

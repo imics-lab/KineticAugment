@@ -20,7 +20,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Sequence
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
+from ..body_model.assembly import HEAD, global_rotations
 from ..body_model.face_correspondence import (
     INNER_LIP,
     LEFT_EYE,
@@ -487,3 +489,64 @@ class BlinkInsertion(ClipAugmentation):
 
     def identity_draw(self) -> Dict[str, Any]:
         return {"blinks": []}
+
+
+@AugmentationRegistry.register("face.head_pose")
+class HeadPose(ClipAugmentation):
+    """
+    A small head rotation (yaw, pitch, roll), one draw per clip, applied on top of the signed motion.
+
+    The offset `R_off = Rotation.from_euler("YXZ", [yaw, pitch, roll])` is a rotation in SMPL-X
+    world axes (y up) applied to the head joint's world orientation, so `R_new_world = R_off @
+    R_old_world`. It is stored in the local rotation (`R_local_new = P^T R_off P R_old`, with `P`
+    the neck's world rotation), which equals `R_off @ R_old` when the neck is unrotated. The face
+    rides on the head joint, so `face_local` is not edited. Frames with a non-finite head rotation
+    are left alone.
+    """
+
+    key = "head_pose"
+    regions = ("face",)
+    DEFAULT_RANGES = {
+        "yaw_sigma_deg": 2.5,
+        "yaw_truncate_deg": 5.0,
+        "pitch_sigma_deg": 2.5,
+        "pitch_truncate_deg": 5.0,
+        "roll_sigma_deg": 1.5,
+        "roll_truncate_deg": 3.0,
+    }
+    _AXES = ("yaw", "pitch", "roll")
+
+    def __init__(self, ranges: Optional[Dict[str, Any]] = None, probability: float = 1.0):
+        super().__init__(ranges=ranges, probability=probability)
+        for axis in self._AXES:
+            check_truncation(
+                self.ranges[f"{axis}_sigma_deg"], self.ranges[f"{axis}_truncate_deg"], axis
+            )
+
+    def sample(self, rng: np.random.Generator, clip: Any, ctx: Any) -> Dict[str, Any]:
+        draw: Dict[str, Any] = {}
+        for axis in self._AXES:
+            sigma = float(self.ranges[f"{axis}_sigma_deg"])
+            limit = float(self.ranges[f"{axis}_truncate_deg"])
+            draw[f"{axis}_deg"] = float(truncated_normal(rng, sigma, limit))
+        return draw
+
+    def apply(self, target: Any, draw: Dict[str, Any], ctx: Any) -> Any:
+        angles = [float(draw[f"{a}_deg"]) for a in self._AXES]
+        if not any(angles):
+            return target
+        rotations = np.array(target.rotations, dtype=np.float64, copy=True)
+        ok = np.isfinite(rotations[:, HEAD]).all(axis=1)
+        if not ok.any():
+            return target
+        off = Rotation.from_euler("YXZ", angles, degrees=True).as_matrix()
+        parents = np.asarray(ctx.parents)
+        for t in np.flatnonzero(ok):
+            parent_world = global_rotations(rotations[t], parents)[parents[HEAD]]
+            old = Rotation.from_rotvec(rotations[t, HEAD]).as_matrix()
+            new = parent_world.T @ off @ parent_world @ old
+            rotations[t, HEAD] = Rotation.from_matrix(new).as_rotvec()
+        return target.replace(rotations=rotations)
+
+    def identity_draw(self) -> Dict[str, Any]:
+        return {"yaw_deg": 0.0, "pitch_deg": 0.0, "roll_deg": 0.0}

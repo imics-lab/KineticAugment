@@ -1,13 +1,18 @@
 """Tests for the face expression jitter (millimetre landmark edits, scores, draws, fallbacks)."""
 
+import json
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from kinetic_augment.augmentations.face import (
     BLENDSHAPE_GROUPS,
     SIDES,
     BlinkInsertion,
     ExpressionJitter,
+    HeadPose,
     face_geometry,
 )
 from kinetic_augment.augmentations.clip import ClipData
@@ -20,6 +25,7 @@ from kinetic_augment.body_model.face_correspondence import (
     RIGHT_EYEBROW,
     RIGID,
 )
+from kinetic_augment.body_model.assembly import HEAD, global_rotations
 from tests.clip_fixtures import synthetic_clip
 from tests.hand_assets import requires_smplx
 
@@ -570,3 +576,70 @@ def test_blink_range_validation():
         BlinkInsertion({"count": [3, 1]})
     with pytest.raises(ValueError):
         BlinkInsertion({"bogus": 1})
+
+
+class _PoseClip:
+    def __init__(self, rotations):
+        self.rotations = rotations
+
+    def replace(self, **changes):
+        out = _PoseClip(self.rotations)
+        for k, v in changes.items():
+            setattr(out, k, v)
+        return out
+
+
+def _pose_clip(frames=12, seed=0):
+    rng = np.random.default_rng(seed)
+    rot = rng.normal(scale=0.2, size=(frames, 55, 3))
+    return _PoseClip(rot), SimpleNamespace(parents=np.arange(-1, 54))  # a chain: parent = j - 1
+
+
+def test_head_pose_registered_and_validated():
+    from kinetic_augment.augmentations.base import AugmentationRegistry
+
+    assert AugmentationRegistry.get("face.head_pose") is HeadPose
+    assert HeadPose.regions == ("face",)
+    with pytest.raises(ValueError):
+        HeadPose({"yaw_truncate_deg": 0.0})
+
+
+def test_head_pose_identity_exact():
+    clip, ctx = _pose_clip()
+    aug = HeadPose()
+    out = aug.apply(clip, aug.identity_draw(), ctx)
+    assert np.array_equal(out.rotations, clip.rotations)
+
+
+def test_head_pose_changes_only_head_joint_and_world_angle_matches():
+    clip, ctx = _pose_clip()
+    aug = HeadPose()
+    draw = {"yaw_deg": 4.0, "pitch_deg": -3.0, "roll_deg": 2.0}
+    out = aug.apply(clip, draw, ctx)
+    other = np.arange(55) != HEAD
+    assert np.array_equal(out.rotations[:, other], clip.rotations[:, other])
+    assert not np.allclose(out.rotations[:, HEAD], clip.rotations[:, HEAD])
+    off = Rotation.from_euler("YXZ", [4.0, -3.0, 2.0], degrees=True).as_matrix()
+    for t in range(clip.rotations.shape[0]):
+        old = global_rotations(clip.rotations[t], ctx.parents)[HEAD]
+        new = global_rotations(out.rotations[t], ctx.parents)[HEAD]
+        assert np.allclose(new, off @ old, atol=1e-9)
+
+
+def test_head_pose_skips_non_finite_frames():
+    clip, ctx = _pose_clip()
+    clip.rotations[3, HEAD] = np.nan
+    out = HeadPose().apply(clip, {"yaw_deg": 4.0, "pitch_deg": 0.0, "roll_deg": 0.0}, ctx)
+    assert np.isnan(out.rotations[3, HEAD]).all()
+    assert not np.allclose(out.rotations[4, HEAD], clip.rotations[4, HEAD])
+
+
+def test_head_pose_sample_within_truncation_and_json():
+    aug = HeadPose()
+    limits = {"yaw_deg": 5.0, "pitch_deg": 5.0, "roll_deg": 3.0}
+    for seed in range(50):
+        draw = aug.sample(np.random.default_rng(seed), None, None)
+        assert set(draw) == set(limits)
+        assert all(abs(draw[k]) <= v for k, v in limits.items())
+        json.dumps(draw)
+    json.dumps(aug.identity_draw())
