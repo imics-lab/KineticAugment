@@ -16,8 +16,12 @@ from kinetic_augment.augmentations.handshape import (
     FLEXED_MIN_DEG,
     HAND_START,
     HandshapeFeatures,
+    _classify,
     apply_finger_offsets,
+    bend_margins,
+    feature_signature,
     features_changed,
+    handshape_preserved,
     flexion_axes,
     handshape_features,
     selected_fingers,
@@ -49,10 +53,12 @@ def zero_clip(frames=4):
     return clip.replace(rotations=np.zeros_like(clip.rotations))
 
 
-def fake(bend, spread=10.0, thumb=10.0):
+def fake(bend, spread=10.0, thumb=10.0, palm=-10.0, across=0.0):
     bend = np.broadcast_to(np.asarray(bend, dtype=float).reshape(1, -1), (1, 5)).copy()
-    state = np.zeros((1, 5), dtype=int)
-    return HandshapeFeatures(bend, state, np.array([spread]), np.array([thumb]))
+    state = _classify(bend)
+    return HandshapeFeatures(
+        bend, state, np.array([spread]), np.array([thumb]), np.array([palm]), np.array([across])
+    )
 
 
 def test_registered():
@@ -294,3 +300,54 @@ def test_handshape_jitter_rejects_zero_truncation():
             "selected_flexion_sigma_deg": 0.0,
         }
     )
+
+
+def thumb_rot(side, flex=0.0, across_deg=0.0):
+    skeleton = get_skeleton()
+    offsets = np.zeros((15, 3))
+    offsets[12] = (flex, 0.0, across_deg)
+    offsets[13, 0] = flex
+    return apply_finger_offsets(np.zeros((1, 55, 3)), skeleton.rest_joints, side, offsets)
+
+
+def test_thumb_flexed_toward_palm_raises_palm_distance():
+    for side in ("left", "right"):
+        rest = features(np.zeros((1, 55, 3)), side)
+        flexed = features(thumb_rot(side, flex=60.0), side)
+        assert flexed.thumb_palm_mm[0] > rest.thumb_palm_mm[0] + 5.0, side
+        assert np.isfinite(flexed.thumb_across[0])
+
+
+def test_thumb_across_class_flips_when_moved_over_the_palm():
+    found = False
+    for side in ("left", "right"):
+        rest = features(np.zeros((1, 55, 3)), side)
+        for sign in (1.0, -1.0):
+            moved = features(thumb_rot(side, flex=60.0, across_deg=sign * 60.0), side)
+            if abs(moved.thumb_across[0] - rest.thumb_across[0]) > 0.3:
+                found = True
+                assert feature_signature(rest)[4] != feature_signature(moved)[4]
+    assert found
+
+
+def test_signature_has_five_elements_and_tracks_thumb_class():
+    a = fake(100.0, palm=-10.0, across=0.0)
+    b = fake(100.0, palm=10.0, across=0.5)
+    assert len(feature_signature(a)) == 5
+    assert feature_signature(a)[3:] == (False, False)
+    assert feature_signature(b)[3:] == (True, True)
+    assert feature_signature(a) != feature_signature(b)
+
+
+def test_handshape_preserved_catches_near_threshold_drift():
+    before, after = fake(38.0), fake(44.0)
+    assert not features_changed(before, after)  # within the per-frame margin
+    assert not handshape_preserved(before, after)  # but the clip-level class moved
+    assert handshape_preserved(before, fake(38.0))
+
+
+def test_bend_margins():
+    bend = np.array([20.0, 38.0, 75.0, 120.0, np.nan])
+    margins = bend_margins(fake(bend))
+    assert np.allclose(margins[:4], [20.0, 2.0, 35.0, 10.0])
+    assert np.isnan(margins[4])

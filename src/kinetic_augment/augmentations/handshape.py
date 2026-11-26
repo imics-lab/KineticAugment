@@ -26,6 +26,19 @@ Classes. A finger is extended when its bend is below `EXTENDED_MAX_DEG` (40), fl
 Thresholds are the brief's values; they were not tuned (see the task report for the check on the
 cached clips).
 
+Thumb position. `thumb_palm_mm` is the signed distance of the thumb IP joint (slot 14) from the
+palm plane through the wrist, index MCP and pinky MCP, in millimetres, positive on the palm side
+(where flexing fingers move). `thumb_across` is the projection of the IP joint on the index MCP ->
+pinky MCP axis over that axis's length (0 at the index MCP, 1 at the pinky MCP). The classes split
+at `THUMB_PALM_THRESHOLD_MM` (0.0) and `THUMB_ACROSS_THRESHOLD` (0.25); the margins
+`THUMB_PALM_MARGIN_MM` (5.0) and `THUMB_ACROSS_MARGIN` (0.1) play the role of `margin_deg`. These
+four are uncalibrated design values.
+
+Clip level. `features_changed` compares frames with a margin, so a finger that sits inside the
+margin all clip can never register. `handshape_preserved` also requires the clip-level
+`feature_signature` to match, which closes that blind spot. `bend_margins` gives each finger's
+distance from its nearest class threshold (how close it sits to flipping).
+
 Offset convention (`apply_finger_offsets`). Each finger joint turns in its own right-handed basis
 (a, b, n) at rest: a = the flexion axis (`flexion_axes`), b = the bone direction, n = the palm
 normal made orthogonal to both. A joint's offsets (flexion, twist about b, abduction about n),
@@ -36,7 +49,7 @@ they are negated on the right hand. The same offsets therefore move both hands a
 The two SMPL-X hands are mirror images up to about 1 degree of rest asymmetry.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, Tuple
 
 import numpy as np
@@ -59,6 +72,10 @@ EXTENDED_MAX_DEG = 40.0
 FLEXED_MIN_DEG = 110.0
 SPREAD_THRESHOLD_DEG = 25.0
 THUMB_THRESHOLD_DEG = 45.0
+THUMB_PALM_THRESHOLD_MM = 0.0
+THUMB_PALM_MARGIN_MM = 5.0
+THUMB_ACROSS_THRESHOLD = 0.25
+THUMB_ACROSS_MARGIN = 0.1
 _SIDE_SIGN = {"left": 1.0, "right": -1.0}  # sign of the palm-normal cross product
 
 
@@ -70,6 +87,8 @@ class HandshapeFeatures:
     state: np.ndarray  # (T, 5) int: 0 extended, 1 curved, 2 flexed, -1 not finite
     spread_deg: np.ndarray  # (T,) index-pinky proximal bone angle
     thumb_abduction_deg: np.ndarray  # (T,)
+    thumb_palm_mm: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (T,) signed, palm +
+    thumb_across: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (T,) 0 index, 1 pinky
 
 
 def _angle_deg(u: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -133,7 +152,21 @@ def handshape_features(rotations, rest_joints, parents, side: str) -> HandshapeF
     bend = np.stack(bends, axis=1)
     spread = _angle_deg(bones["index"][1], bones["pinky"][1])
     thumb = _angle_deg(bones["thumb"][1], bones["index"][0])
-    return HandshapeFeatures(bend, _classify(bend), spread, thumb)
+    palm, across = _thumb_position(pos, rest_joints, side)
+    return HandshapeFeatures(bend, _classify(bend), spread, thumb, palm, across)
+
+
+def _thumb_position(pos: np.ndarray, rest_joints, side: str) -> Tuple[np.ndarray, np.ndarray]:
+    """Thumb IP joint's palm-plane distance (mm, palm side positive) and across-palm fraction."""
+    index = pos[:, 1 + FINGER_SLOTS["index"][0]]
+    pinky = pos[:, 1 + FINGER_SLOTS["pinky"][0]]
+    tip = pos[:, 1 + FINGER_SLOTS["thumb"][2]]
+    normal = _unit(np.cross(pinky, index) * _SIDE_SIGN[side])  # wrist is the origin
+    # Sign checked against flexion: curling the thumb into the palm increases this distance.
+    palm_mm = np.sum(tip * normal, axis=-1) * 1000.0
+    axis = pinky - index
+    across = np.sum((tip - index) * axis, axis=-1) / np.sum(axis * axis, axis=-1)
+    return palm_mm, across
 
 
 def _median_state(state: np.ndarray) -> np.ndarray:
@@ -161,7 +194,12 @@ def feature_signature(features: HandshapeFeatures) -> Tuple:
     spread, thumb = spread[np.isfinite(spread)], thumb[np.isfinite(thumb)]
     wide = bool(len(spread) and np.median(spread) >= SPREAD_THRESHOLD_DEG)
     abducted = bool(len(thumb) and np.median(thumb) >= THUMB_THRESHOLD_DEG)
-    return (tuple(int(m) for m in _median_state(features.state)), wide, abducted)
+    palm = features.thumb_palm_mm[np.isfinite(features.thumb_palm_mm)]
+    across = features.thumb_across[np.isfinite(features.thumb_across)]
+    palm_side = bool(len(palm) and np.median(palm) >= THUMB_PALM_THRESHOLD_MM)
+    thumb_across = bool(len(across) and np.median(across) >= THUMB_ACROSS_THRESHOLD)
+    states = tuple(int(m) for m in _median_state(features.state))
+    return (states, wide, abducted, palm_side, thumb_across)
 
 
 def _crossed(before, after, threshold: float, margin: float) -> bool:
@@ -186,9 +224,38 @@ def features_changed(
             return True
     if _crossed(before.spread_deg, after.spread_deg, SPREAD_THRESHOLD_DEG, margin_deg):
         return True
-    return _crossed(
+    if _crossed(
         before.thumb_abduction_deg, after.thumb_abduction_deg, THUMB_THRESHOLD_DEG, margin_deg
+    ):
+        return True
+    if _crossed(
+        before.thumb_palm_mm, after.thumb_palm_mm, THUMB_PALM_THRESHOLD_MM, THUMB_PALM_MARGIN_MM
+    ):
+        return True
+    return _crossed(
+        before.thumb_across, after.thumb_across, THUMB_ACROSS_THRESHOLD, THUMB_ACROSS_MARGIN
     )
+
+
+def handshape_preserved(
+    before: HandshapeFeatures, after: HandshapeFeatures, margin_deg: float = 5.0
+) -> bool:
+    """No per-frame class change (`features_changed`) and the same clip-level signature."""
+    if features_changed(before, after, margin_deg):
+        return False
+    return feature_signature(before) == feature_signature(after)
+
+
+def bend_margins(features: HandshapeFeatures) -> np.ndarray:
+    """Per finger (5,): degrees from the median finite bend to the nearer class threshold."""
+    out = np.full(features.bend_deg.shape[1], np.nan)
+    for f in range(len(out)):
+        bend = features.bend_deg[:, f]
+        bend = bend[np.isfinite(bend)]
+        if len(bend):
+            m = np.median(bend)
+            out[f] = min(abs(m - EXTENDED_MAX_DEG), abs(m - FLEXED_MIN_DEG))
+    return out
 
 
 def _joint_bones(rest_joints, side: str) -> np.ndarray:
