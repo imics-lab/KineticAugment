@@ -13,9 +13,13 @@ describe the augmented outputs on their own (or as a ratio of means) and always 
     hand_face_cm_min   closest distance from any valid hand point to any face point
     in_frame_pct       share of image points (arms, valid hands, face) inside [0, 1]^2; present
                        only when the outputs carry image arrays
+    in_frame_pct_<part>  the same share for one part (left_hand, right_hand, face, arms); always
+                       present, NaN when the part has no valid point or there is no camera
+
+A measurement that cannot be taken (everything missing) is NaN, never 0.
 """
 
-from typing import Dict
+from typing import Dict, Optional
 
 import numpy as np
 
@@ -27,8 +31,15 @@ BONES = ((11, 13), (13, 15), (12, 14), (14, 16))
 
 
 def _nanmax(values: np.ndarray) -> float:
+    """Largest finite value; NaN when there is none (a missing measurement is not 0)."""
     values = values[np.isfinite(values)]
-    return float(values.max()) if len(values) else 0.0
+    return float(values.max()) if len(values) else float("nan")
+
+
+def _max_present(*values: float) -> float:
+    """Largest of the non-NaN values; NaN when all are NaN."""
+    present = [v for v in values if not np.isnan(v)]
+    return max(present) if present else float("nan")
 
 
 def _wrist_moved_mm(base: ClipOutputs, aug: ClipOutputs) -> float:
@@ -36,15 +47,15 @@ def _wrist_moved_mm(base: ClipOutputs, aug: ClipOutputs) -> float:
         aug.pose_world[:, list(WRISTS)] - base.pose_world[:, list(WRISTS)], axis=-1
     )
     hands = np.linalg.norm(aug.hands_world[:, :, 0] - base.hands_world[:, :, 0], axis=-1)
-    return 1000.0 * max(_nanmax(pose), _nanmax(hands))
+    return 1000.0 * _max_present(_nanmax(pose), _nanmax(hands))
 
 
 def _bone_change_mm(base: ClipOutputs, aug: ClipOutputs) -> float:
-    worst = 0.0
+    worst = float("nan")
     for a, b in BONES:
         length_base = np.linalg.norm(base.pose_world[:, a] - base.pose_world[:, b], axis=-1)
         length_aug = np.linalg.norm(aug.pose_world[:, a] - aug.pose_world[:, b], axis=-1)
-        worst = max(worst, _nanmax(np.abs(length_aug - length_base)))
+        worst = _max_present(worst, _nanmax(np.abs(length_aug - length_base)))
     return 1000.0 * worst
 
 
@@ -60,7 +71,7 @@ def _wrist_jitter(outputs: ClipOutputs) -> float:
 def _face_spread_mm(outputs: ClipOutputs) -> float:
     use = outputs.face_valid & outputs.body_ok
     if not use.any():
-        return 0.0
+        return float("nan")
     distance = np.linalg.norm(outputs.face_world[use] - outputs.head_world[use][:, None], axis=-1)
     spread = np.abs(distance - np.nanmedian(distance, axis=0))
     return 1000.0 * _nanmax(spread)
@@ -93,6 +104,34 @@ def _in_frame_pct(outputs: ClipOutputs) -> float:
     return 100.0 * float(inside.mean())
 
 
+def _share_in_frame(points: np.ndarray) -> Optional[float]:
+    """Percent of the finite (x, y) rows inside [0, 1]^2; None when there are none."""
+    points = points.reshape(-1, 2)
+    points = points[np.isfinite(points).all(axis=1)]
+    if not len(points):
+        return None
+    return 100.0 * float(((points >= 0.0) & (points <= 1.0)).all(axis=1).mean())
+
+
+def in_frame_by_part(outputs: ClipOutputs) -> Dict[str, Optional[float]]:
+    """
+    Percent of image points inside [0, 1]^2 for left_hand, right_hand, face and arms.
+
+    A part with no finite valid point (an absent hand, no face, no camera) is None, so a lost
+    hand cannot hide behind a face that stays in frame.
+    """
+    parts: Dict[str, Optional[float]] = {
+        k: None for k in ("left_hand", "right_hand", "face", "arms")
+    }
+    if outputs.pose_image is None or outputs.hands_image is None or outputs.face_image is None:
+        return parts
+    parts["arms"] = _share_in_frame(outputs.pose_image[:, 11:17, :2])
+    for side, name in enumerate(("left_hand", "right_hand")):
+        parts[name] = _share_in_frame(outputs.hands_image[outputs.hand_valid[:, side], side, :, :2])
+    parts["face"] = _share_in_frame(outputs.face_image[outputs.face_valid][..., :2])
+    return parts
+
+
 def measure(base: ClipOutputs, aug: ClipOutputs, aligned: bool) -> Dict[str, float]:
     """Measures of `aug` against `base`; see the module docstring for the keys."""
     out: Dict[str, float] = {}
@@ -104,8 +143,11 @@ def measure(base: ClipOutputs, aug: ClipOutputs, aligned: bool) -> Dict[str, flo
         out["jitter_ratio"] = jitter_aug / jitter_base
     else:
         out["jitter_ratio"] = 1.0 if jitter_aug <= 1e-12 else float("inf")
-    out["face_rigidity_mm"] = max(0.0, _face_spread_mm(aug) - _face_spread_mm(base))
+    spread = _face_spread_mm(aug) - _face_spread_mm(base)
+    out["face_rigidity_mm"] = spread if np.isnan(spread) else max(0.0, spread)
     out["hand_face_cm_min"] = _hand_face_cm_min(aug)
     if aug.pose_image is not None and aug.hands_image is not None and aug.face_image is not None:
         out["in_frame_pct"] = _in_frame_pct(aug)
+    for part, value in in_frame_by_part(aug).items():
+        out[f"in_frame_pct_{part}"] = float("nan") if value is None else value
     return out
