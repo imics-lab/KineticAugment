@@ -226,6 +226,14 @@ def _rotation_result(name, before, after, after_index, a_index, b_index, weight,
     t_err = np.where(t_known & t_got, np.abs(after.transl[ai] - t_expect).max(axis=-1), 0.0)
     comparable = known.any(axis=1) | t_known
     if not comparable.any():
+        if invented.any() or t_invented.any():
+            bad_rows = np.nonzero(invented.any(axis=1) | t_invented)[0]
+            return CheckResult(
+                name,
+                Status.FAIL,
+                reason=f"{what}: value invented where both sources are non-finite",
+                frames=[int(ai[i]) for i in bad_rows],
+            )
         return _not_evaluated(name, f"no {what} with finite source rotations or translation")
     bad_rot = (err > ROTATION_TOL).any(axis=1)
     bad_t = t_err > ROTATION_TOL
@@ -314,15 +322,16 @@ def check_time_warp(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResu
         results.append(_not_evaluated(names["shared_duration"], "no Tier 1 draw"))
     else:
         gap = abs(float(draw["duration"]) - float(ctx.tier1_draw.duration))
+        same = gap <= 1e-12  # written so a NaN gap fails
         results.append(
             CheckResult(
                 names["shared_duration"],
-                Status.FAIL if gap > 1e-12 else Status.PASS,
+                Status.PASS if same else Status.FAIL,
                 gap,
                 None,
                 1e-12,
                 reason=(
-                    "recorded duration is not the shared Tier 1 duration" if gap > 1e-12 else None
+                    None if same else "recorded duration is not the shared Tier 1 duration"
                 ),
             )
         )

@@ -335,3 +335,19 @@ def test_time_warp_invented_value_fails():
     after_rot[1:-1, 20] = 0.3  # a finite value from nothing
     bad = dataclasses.replace(good, after=snapshot.after.replace(rotations=after_rot))
     assert _own(bad, ctx)["mapping"].status == Status.FAIL
+
+
+@requires_smplx
+def test_time_warp_invented_with_nothing_comparable_fails():
+    """Sources non-finite everywhere but the output is finite: invented, not NOT EVALUATED."""
+    snapshot, ctx = _warp_snapshot()
+    before = snapshot.before.replace(
+        rotations=np.full_like(snapshot.before.rotations, np.nan),
+        transl=np.full_like(snapshot.before.transl, np.nan),
+    )
+    after = snapshot.after.replace(
+        rotations=np.zeros_like(snapshot.after.rotations),
+        transl=np.zeros_like(snapshot.after.transl),
+    )
+    result = _own(dataclasses.replace(snapshot, before=before, after=after), ctx)["mapping"]
+    assert result.status == Status.FAIL, result

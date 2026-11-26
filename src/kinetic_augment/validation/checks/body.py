@@ -304,13 +304,15 @@ def _limb_check(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
                     rest_b[c] - rest_b[p]
                 )
                 err = abs(float(ratio) - expected)
+                if np.isnan(err):
+                    err = float("inf")  # an unmeasurable ratio is a failure, never a pass
                 if err > worst:
                     worst = err
-                if err > EXACT_TOL:
+                if not (err <= EXACT_TOL):
                     bad.append(f"{side} {bone}")
     ratios = CheckResult(
         f"{name}.bone_ratios",
-        Status.FAIL if worst > EXACT_TOL else Status.PASS,
+        Status.FAIL if bad else Status.PASS,
         value=worst, units="ratio", tolerance=EXACT_TOL,
         reason=("ratio differs from the drawn factor for " + ", ".join(sorted(set(bad)))) if bad else None,
     )  # fmt: skip

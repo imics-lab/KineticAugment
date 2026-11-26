@@ -380,3 +380,14 @@ def test_one_nan_does_not_hide_blendshape_error():
     blendshapes[2, 5] = np.nan
     bad = dataclasses.replace(snapshot, after=snapshot.after.replace(blendshapes=blendshapes))
     assert _check(bad, ctx)["blendshape_offsets"].status == Status.FAIL
+
+
+def test_fallback_identity_fails_on_rotation_change_without_outputs():
+    snapshot, ctx = make_snapshot("fingers.handshape_jitter")
+    snapshot = dataclasses.replace(
+        snapshot,
+        draw={**snapshot.draw, "fallback": "no_valid_redraw"},
+        fallback="no_valid_redraw",
+        after_outputs=None,
+    )
+    assert _check(snapshot, ctx)["fallback_identity"].status == Status.FAIL

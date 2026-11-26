@@ -295,6 +295,8 @@ def _fallback_identity(snapshot: StepSnapshot) -> CheckResult:
     if not np.array_equal(snapshot.before.rotations, snapshot.after.rotations, equal_nan=True):
         problems.append("rotations changed")
     if before is None or after is None:
+        if problems:
+            return CheckResult(name, Status.FAIL, reason="fallback recorded but " + problems[0])
         return _not_evaluated(name, "no outputs to compare")
     # every output array: world and image landmarks, masks, times (bytes, so NaN == NaN)
     if fingerprint(before) != fingerprint(after):

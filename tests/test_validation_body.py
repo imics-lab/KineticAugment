@@ -325,3 +325,12 @@ def test_body_checks_on_real_clip(name):
     snapshot, ctx = make_snapshot(name, clip=clip, draw_overrides=overrides)
     results = checks.run_step(snapshot, ctx)
     assert not [r for r in results if r.status == Status.FAIL], results
+
+
+def test_limb_length_nan_rest_joints_fail():
+    snapshot, ctx = make_snapshot(
+        "body.limb_length_scaling", draw_overrides={"factors": {"upper_arm": 1.05, "forearm": 1.04}}
+    )
+    rest = snapshot.after.rest_joints.copy()
+    rest[:] = np.nan
+    assert _check(_after(snapshot, rest_joints=rest), ctx)["bone_ratios"].status != Status.PASS
