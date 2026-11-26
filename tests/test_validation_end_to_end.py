@@ -45,17 +45,24 @@ def _checks(report):
 def test_generate_then_validate_passes(tmp_path):
     manifest = _generate(tmp_path, variants=2)
     summary = validate_run(tmp_path, get_skeleton())
+    enabled = [n for n in ORDER if n in {e.name for e in _profile().entries if e.enabled}]
     assert summary["samples"] == len(manifest) == 2
     assert summary["by_status"].get("FAIL", 0) == 0
     assert sum(summary["by_status"].values()) == 2
-    for per_entry in summary["by_entry"].values():
-        assert sum(per_entry.values()) == 2
-    for per_check in summary["by_check"].values():
-        assert sum(per_check.values()) >= 1
+    assert summary["errors"] == {}
+    assert list(summary["by_entry"]) == enabled
+    for name, per_entry in summary["by_entry"].items():
+        assert sum(per_entry["status"].values()) == 2, name
+        assert per_entry["applied"] == 2, name  # probability 1: never gated
     for sid in manifest:
         report = json.loads((tmp_path / "validation" / f"{sid}.json").read_text())
         assert report["status"] in ("PASS", "NOT EVALUATED", "REVIEW")
-        assert [s["name"] for s in report["steps"]][0] in ORDER
+        assert [st["name"] for st in report["steps"]] == enabled
+        assert not any(st["gated"] for st in report["steps"])
+        for st in report["steps"]:
+            assert len(st["checks"]) > 1, st["name"]  # more than no_mutation ran
+    for check, per_check in summary["by_check"].items():
+        assert sum(per_check.values()) == 2, check
     text = (tmp_path / "validation" / "summary.md").read_text()
     assert "does not mean a sample is good for training" in text
 
@@ -146,9 +153,29 @@ def test_validation_json_has_no_nan(tmp_path):
 @requires_smplx
 def test_validate_run_survives_a_broken_sample(tmp_path):
     manifest = _generate(tmp_path, variants=2)
-    first = next(iter(manifest))
+    first, second = list(manifest)
     (tmp_path / "samples" / f"{first}.npz").unlink()
     summary = validate_run(tmp_path, get_skeleton())
     assert summary["by_status"]["FAIL"] == 1
     report = json.loads((tmp_path / "validation" / f"{first}.json").read_text())
     assert report["status"] == "FAIL" and report["reason"]
+    reason = report["reason"].splitlines()[0]
+    assert summary["errors"] == {first: reason}
+    assert reason in (tmp_path / "validation" / "summary.md").read_text()
+    healthy = json.loads((tmp_path / "validation" / f"{second}.json").read_text())
+    assert healthy["status"] != "FAIL" and healthy["steps"] and healthy["replay"]
+    assert all(v["applied"] == 1 for v in summary["by_entry"].values())
+
+
+@requires_smplx
+def test_validate_run_removes_stale_reports_only_for_full_runs(tmp_path):
+    manifest = _generate(tmp_path, variants=2)
+    first, second = list(manifest)
+    validate_run(tmp_path, get_skeleton())
+    stale = tmp_path / "validation" / "gone__x__b0__v0.json"
+    stale.write_text("{}")
+    validate_run(tmp_path, get_skeleton(), [second])
+    assert stale.exists()
+    validate_run(tmp_path, get_skeleton())
+    assert not stale.exists()
+    assert (tmp_path / "validation" / f"{first}.json").exists()

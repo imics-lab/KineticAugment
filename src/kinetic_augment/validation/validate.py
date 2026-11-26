@@ -69,22 +69,30 @@ def validate_sample(record: ManifestRecord, run_dir: Path, skeleton) -> Dict[str
 
 def _summarise(reports: List[Dict[str, Any]]) -> Dict[str, Any]:
     by_status: Counter = Counter()
-    by_entry: Dict[str, Counter] = {}
+    by_entry: Dict[str, Dict[str, Any]] = {}
+    errors: Dict[str, str] = {}
     by_check: Dict[str, Counter] = {}
     for report in reports:
         by_status[report["status"]] += 1
+        if report.get("reason"):
+            errors[report["sample_id"]] = str(report["reason"]).splitlines()[0]
         for check in report["replay"]:
             by_check.setdefault(check["name"], Counter())[check["status"]] += 1
         for step in report["steps"]:
-            by_entry.setdefault(step["name"], Counter())[step["status"]] += 1
+            entry = by_entry.setdefault(step["name"], {"status": Counter(), "applied": 0})
+            entry["status"][step["status"]] += 1
+            entry["applied"] += 0 if step["gated"] else 1
             for check in step["checks"]:
                 by_check.setdefault(check["name"], Counter())[check["status"]] += 1
     return {
         "schema_version": SCHEMA_VERSION,
         "samples": len(reports),
         "by_status": dict(by_status),
-        "by_entry": {k: dict(v) for k, v in by_entry.items()},
+        "by_entry": {
+            k: {"status": dict(v["status"]), "applied": v["applied"]} for k, v in by_entry.items()
+        },
         "by_check": {k: dict(v) for k, v in by_check.items()},
+        "errors": errors,
         "failed": [r["sample_id"] for r in reports if r["status"] == Status.FAIL.value],
     }
 
@@ -106,8 +114,14 @@ def _markdown(summary: Dict[str, Any]) -> str:
     ]
     if summary["failed"]:
         lines += ["Failed samples: " + ", ".join(summary["failed"]), ""]
-    lines += ["| Entry | Samples |", "|---|---|"]
-    lines += [f"| {n} | {_cell(c)} |" for n, c in summary["by_entry"].items()]
+    if summary["errors"]:
+        lines += ["Samples that could not be validated:", ""]
+        lines += [f"- {sid}: {reason}" for sid, reason in summary["errors"].items()]
+        lines += [""]
+    lines += ["| Entry | Samples | Applied (not gated) |", "|---|---|---|"]
+    lines += [
+        f"| {n} | {_cell(c['status'])} | {c['applied']} |" for n, c in summary["by_entry"].items()
+    ]
     lines += ["", "| Check | Samples |", "|---|---|"]
     lines += [f"| {n} | {_cell(c)} |" for n, c in summary["by_check"].items()]
     return "\n".join(lines) + "\n"
@@ -135,6 +149,10 @@ def validate_run(
         records = {s: records[s] for s in sample_ids}
     out_dir = run_dir / "validation"
     out_dir.mkdir(exist_ok=True)
+    if sample_ids is None:  # a full run: reports of samples no longer in the manifest are stale
+        for old in out_dir.glob("*.json"):
+            if old.name != "summary.json" and old.stem not in records:
+                old.unlink()
     reports = []
     for sid, record in records.items():
         try:
