@@ -214,11 +214,9 @@ def test_time_warp_right_length_wrong_mapping():
     snapshot, ctx = make_snapshot(
         "temporal.time_warp", ranges_overrides=_modes(varied=1), draw_overrides=VARIED
     )
-    pose = snapshot.after_outputs.pose_world.copy()
-    pose[1:-1] = pose[1:-1][::-1]
-    bad = dataclasses.replace(
-        snapshot, after_outputs=dataclasses.replace(snapshot.after_outputs, pose_world=pose)
-    )
+    rotations = snapshot.after.rotations.copy()
+    rotations[1:-1] = rotations[1:-1][::-1]
+    bad = dataclasses.replace(snapshot, after=snapshot.after.replace(rotations=rotations))
     own = _own(bad, ctx)
     assert own["length"].status == Status.PASS
     assert own["mapping"].status == Status.FAIL
@@ -250,11 +248,9 @@ def _filled(snapshot):
 def test_frame_drop_interpolate_bad_filler():
     snapshot, ctx = make_snapshot("temporal.frame_drop", ranges_overrides=FRAME_DROPS[2])
     assert _own(snapshot, ctx)["fill_between"].status == Status.PASS
-    pose = snapshot.after_outputs.pose_world.copy()
-    pose[_filled(snapshot)] += 0.5
-    bad = dataclasses.replace(
-        snapshot, after_outputs=dataclasses.replace(snapshot.after_outputs, pose_world=pose)
-    )
+    rotations = snapshot.after.rotations.copy()
+    rotations[_filled(snapshot), 18] += 0.05  # an arm joint turned off the slerp
+    bad = dataclasses.replace(snapshot, after=snapshot.after.replace(rotations=rotations))
     assert _own(bad, ctx)["fill_between"].status == Status.FAIL
 
 
@@ -282,3 +278,12 @@ def test_hand_dropout_nan_outside_runs():
         snapshot, after_outputs=dataclasses.replace(snapshot.after_outputs, hands_world=world)
     )
     assert _own(bad, ctx)["outside"].status == Status.FAIL
+
+
+@requires_smplx
+def test_frame_drop_interpolate_bad_translation():
+    snapshot, ctx = make_snapshot("temporal.frame_drop", ranges_overrides=FRAME_DROPS[2])
+    transl = snapshot.after.transl.copy()
+    transl[_filled(snapshot)] += 0.01
+    bad = dataclasses.replace(snapshot, after=snapshot.after.replace(transl=transl))
+    assert _own(bad, ctx)["fill_between"].status == Status.FAIL

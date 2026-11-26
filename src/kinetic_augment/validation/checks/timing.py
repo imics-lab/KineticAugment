@@ -143,57 +143,105 @@ def _source_times(
     return np.interp(grid, cumulative, np.arange(n + 1, dtype=np.float64)), None
 
 
-def _chord_result(name, before, after, after_index, a_index, b_index, weight, what) -> CheckResult:
-    """
-    Each listed `after` frame lies within `|p_b - p_a|` of the chord point `(1-w) p_a + w p_b`.
+def _quat(rotvec: np.ndarray) -> np.ndarray:
+    """(..., 3) axis-angle to (..., 4) unit quaternions (w, x, y, z)."""
+    angle = np.linalg.norm(rotvec, axis=-1, keepdims=True)
+    half = 0.5 * angle
+    scale = np.where(angle < 1e-12, 0.5, np.sin(half) / np.where(angle < 1e-12, 1.0, angle))
+    return np.concatenate([np.cos(half), scale * rotvec], axis=-1)
 
-    Rotations are interpolated by slerp, so a blended point follows an arc, not the chord; the
-    arc stays within the segment length of it. Points valid on all three frames count.
+
+def _slerp(qa: np.ndarray, qb: np.ndarray, w: np.ndarray) -> np.ndarray:
+    """Shortest-arc quaternion slerp (the entry's `a * exp(w * log(a^-1 b))`, angle <= pi)."""
+    dot = np.sum(qa * qb, axis=-1, keepdims=True)
+    qb = np.where(dot < 0, -qb, qb)
+    dot = np.abs(dot)
+    theta = np.arccos(np.clip(dot, -1.0, 1.0))
+    sin = np.sin(theta)
+    near = sin < 1e-9
+    safe = np.where(near, 1.0, sin)
+    wa = np.where(near, 1.0 - w, np.sin((1.0 - w) * theta) / safe)
+    wb = np.where(near, w, np.sin(w * theta) / safe)
+    out = wa * qa + wb * qb
+    return out / np.linalg.norm(out, axis=-1, keepdims=True)
+
+
+def _angle_between(qa: np.ndarray, qb: np.ndarray) -> np.ndarray:
+    """Rotation angle (radians) taking unit quaternion `qa` to `qb`."""
+    dot = np.sum(qa * qb, axis=-1)
+    cross = np.linalg.norm(
+        np.cross(qa[..., 1:], qb[..., 1:]) + qa[..., :1] * qb[..., 1:] - qb[..., :1] * qa[..., 1:],
+        axis=-1,
+    )
+    return 2.0 * np.arctan2(cross, np.abs(dot))
+
+
+# Measured worst error of the entries' own output against this slerp / linear interpolation:
+# 2.2e-16 (rad and m) on the synthetic clip (time warp, all three modes) and 9.7e-16 on pilot clip
+# 01991 (the smoke run's two samples); the interpolate fill gave 1.1e-16 on the synthetic clip.
+# The floor is 1e-9.
+ROTATION_TOL = 1e-9  # radians; translation tolerance in metres is the same number
+
+
+def _rotation_result(name, before, after, after_index, a_index, b_index, weight, what):
     """
+    Each listed `after` frame has every joint's local rotation at the shortest-arc slerp of the
+    two source frames' rotations at weight `w`, and `transl` at their linear interpolation.
+
+    `before` / `after` are the `ClipData`s around the step. A joint finite in only one source
+    frame takes that frame's value; non-finite in both stays NaN (nothing to compare).
+    """
+    if not hasattr(before, "rotations") or not hasattr(after, "rotations"):
+        return _not_evaluated(name, "no clip rotations")
     ai, a, b = (np.asarray(v, dtype=int) for v in (after_index, a_index, b_index))
-    w = np.asarray(weight, dtype=np.float64)[:, None, None]
-    worst, compared = 0.0, 0
-    frames = set()
-    for part in PARTS:
-        pb, vb = part_points(before, part, "world")
-        pa, va = part_points(after, part, "world")
-        both = vb[a] & vb[b] & va[ai]
-        chord = (1.0 - w) * pb[a] + w * pb[b]
-        with np.errstate(invalid="ignore"):
-            excess = np.linalg.norm(pa[ai] - chord, axis=-1) - (
-                np.linalg.norm(pb[b] - pb[a], axis=-1) + EXACT_TOL
-            )
-        excess = np.where(both, excess, -np.inf)
-        compared += int(both.sum())
-        if both.any():
-            worst = max(worst, float(excess.max()))
-        for row in np.nonzero((excess > 0).any(axis=1))[0]:
-            frames.add(int(ai[row]))
-    if compared == 0:
-        return _not_evaluated(name, "no valid points on all of the frames")
-    frames = sorted(frames)
+    w = np.asarray(weight, dtype=np.float64)
+    ra, rb = before.rotations[a], before.rotations[b]  # (N, J, 3)
+    fa, fb = np.isfinite(ra).all(axis=-1), np.isfinite(rb).all(axis=-1)
+    qa, qb = _quat(np.where(fa[..., None], ra, 0.0)), _quat(np.where(fb[..., None], rb, 0.0))
+    expected = _slerp(qa, qb, w[:, None, None])
+    expected = np.where((fa & ~fb)[..., None], qa, expected)
+    expected = np.where((fb & ~fa)[..., None], qb, expected)
+    known = fa | fb
+    got_ok = np.isfinite(after.rotations[ai]).all(axis=-1)
+    missing = known & ~got_ok
+    err = _angle_between(_quat(np.where(got_ok[..., None], after.rotations[ai], 0.0)), expected)
+    err = np.where(known & got_ok, err, 0.0)
+    ta, tb = before.transl[a], before.transl[b]
+    t_expect = (1.0 - w)[:, None] * ta + w[:, None] * tb
+    t_ok = np.isfinite(ta).all(axis=-1) & np.isfinite(tb).all(axis=-1)
+    t_err = np.where(t_ok, np.abs(after.transl[ai] - t_expect).max(axis=-1), 0.0)
+    bad = (err > ROTATION_TOL).any(axis=1) | (t_err > ROTATION_TOL) | missing.any(axis=1)
+    if not (known.any() or t_ok.any()):
+        return _not_evaluated(name, "no finite rotations to compare")
+    frames = [int(ai[i]) for i in np.nonzero(bad)[0]]
+    worst = float(max(err.max() if err.size else 0.0, t_err.max() if t_err.size else 0.0))
     return CheckResult(
         name,
         Status.FAIL if frames else Status.PASS,
         worst,
-        "m",
-        EXACT_TOL,
+        "rad",
+        ROTATION_TOL,
         len(frames),
         len(ai),
-        f"{what} stray from the chord in {len(frames)} frames" if frames else None,
+        (
+            f"{what} differ from the slerp / linear interpolation in {len(frames)} frames"
+            if frames
+            else None
+        ),
         frames,
     )
 
 
-def _mapping_results(name, before, after, expected: np.ndarray) -> CheckResult:
+def _mapping_results(name, snapshot, before, after, expected: np.ndarray) -> CheckResult:
     """
     Output frames agree with the expected source times: integer ones are that source frame
-    (the first and last always are) and the others stay near the chord of their two neighbours.
+    (the first and last always are) and the others are the slerp of their two source frames.
     """
     count = len(before.times_s)
     nearest = np.rint(expected)
     is_int = np.abs(expected - nearest) <= TIME_TOL
     problems = []
+    values = []
     if np.any(np.diff(expected) <= 0) and count > 1:
         problems.append("expected source times are not increasing")
     frames: List[int] = []
@@ -202,24 +250,33 @@ def _mapping_results(name, before, after, expected: np.ndarray) -> CheckResult:
         r = _content_result(
             name, before, after, ints, np.clip(nearest[ints], 0, count - 1), "whole frames"
         )
+        values.append(r.value)
         if r.status == Status.FAIL:
             problems.append(r.reason)
             frames += r.frames
     mid = np.nonzero(~is_int)[0]
     if mid.size:
         lo = np.clip(np.floor(expected[mid]).astype(int), 0, count - 2)
-        r = _chord_result(
-            name, before, after, mid, lo, lo + 1, expected[mid] - lo, "blended frames"
+        r = _rotation_result(
+            name,
+            snapshot.before,
+            snapshot.after,
+            mid,
+            lo,
+            lo + 1,
+            expected[mid] - lo,
+            "blended frames",
         )
+        values.append(r.value)
         if r.status == Status.FAIL:
             problems.append(r.reason)
             frames += r.frames
     return CheckResult(
         name,
         Status.FAIL if problems else Status.PASS,
-        None,
-        None,
-        None,
+        max((v for v in values if v is not None), default=None),
+        "m / rad",
+        ROTATION_TOL,
         len(set(frames)),
         len(expected),
         "; ".join(problems) if problems else None,
@@ -296,7 +353,7 @@ def check_time_warp(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResu
         reason = "frame count is wrong" if source is not None else "no source times"
         results.append(_not_evaluated(names["mapping"], reason))
     else:
-        results.append(_mapping_results(names["mapping"], before, after, source))
+        results.append(_mapping_results(names["mapping"], snapshot, before, after, source))
     return results
 
 
@@ -456,10 +513,10 @@ def check_frame_drop(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckRes
             a = index[np.searchsorted(index, filled, side="right") - 1]
             b = index[np.searchsorted(index, filled, side="left")]
             results.append(
-                _chord_result(
+                _rotation_result(
                     names["fill_between"],
-                    before,
-                    after,
+                    snapshot.before,
+                    snapshot.after,
                     filled,
                     a,
                     b,
