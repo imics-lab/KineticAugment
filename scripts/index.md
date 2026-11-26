@@ -31,6 +31,7 @@ Run from the repo root.
 | `measure_hand_round_trip.py` | Measures the V1.2 hand round trip (MediaPipe hand → MANO / SMPL-X → landmarks) as an error ladder on the pilot clips |
 | `measure_hand_scale_drift.py` | Measures how much of the hand round-trip error a per-frame scale about the wrist removes, and what MediaPipe's size drift follows |
 | `measure_hand_dropout.py` | Measures real mid-clip hand-detection dropouts (interior run count, median / p90 / max length, run starts per detected hand-frame) over the cached round-trip hands |
+| `measure_face_finger_augs.py` | Measures the finger and face augmentations on the cached round-trip clips (class flips, fingertip and face-point shift in mm, fallbacks); results in `docs/Week5_Face_Finger_Augmentations.md` |
 | `measure_noise_floor.py` | Measures MediaPipe's frame-to-frame noise floor to set the round-trip error budget |
 | `measure_round_trip.py` | Measures the shape-fitted identity round trip against the rigid-skeleton floor (the V1 gate), fitted and held out |
 | `render_face_regions.py` | Renders the SMPL-X head-region segmentation (front and side views) to `docs/media/face_regions.png` for visual review (V1.3) |

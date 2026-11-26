@@ -16,6 +16,7 @@
 | `GLOSSARY.md` | Defines terminology used throughout the framework documentation |
 | `Mirror_Unsafe_Signs.md` | Which signs cannot be mirrored (absolute-direction glosses, HEART by caution), the blacklist, and a check of our 334 clips (all 39 glosses safe) |
 | `Week4_Decisions_and_Questions.md` | Brief week-4 decisions and open questions for the advisor (2026-11-11) |
+| `Week5_Face_Finger_Augmentations.md` | Week-5 review of the face and finger augmentations: inventory, measured behaviour on 19 clips, fixes and candidate additions |
 | `V1_Findings.md` | Presentation-ready summary of what V1 established: the result, findings, decisions, and open questions |
 | `V1_Problem_Scope.md` | Scopes the MediaPipe ↔ SMPL-X round-trip conversion task and its success criteria |
 | `V1_Review_Assessment.md` | Empirical test of the external V1 approach review: claim verdicts, missed errors, and recommended next steps (2026-10-05) |
