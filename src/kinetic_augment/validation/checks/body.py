@@ -41,6 +41,12 @@ PATH_TOL = (
 # (miss - clamp) over 12 movement factors and 18 offsets, 8.6 mm on the synthetic clip and 10.0 mm
 # on the pilot clip. Constant = 2x measured max, rounded up.
 REACH_SLACK = 0.02  # metres
+# A target within NEAR_MARGIN of full extension (|T - S| > (1 - margin)(a + b)) is near-singular.
+# On the other frames the IK lands on the target to float noise: max miss over 12 movement factors
+# and 22 offsets (all corners + random), 9.2e-16 m on the synthetic clip and 6.5e-16 m on the pilot
+# clip 01991 at margin 0.05, so 5% was enough and not widened. Their allowance is PATH_TOL. On
+# near frames the max miss was 29.1 mm (synthetic) and 35.6 mm (real).
+NEAR_MARGIN = 0.05
 # Recorded residual above this is REVIEW (the limb entry's default `max_residual_mm`; movement
 # size and location jitter have no such range of their own).
 REVIEW_RESIDUAL_M = 0.010
@@ -378,7 +384,9 @@ def _limb_bounds(draw: Dict, ctx: CheckContext):
 # --------------------------------------------------------------------------- IK-placed wrists
 
 
-def _path_misses(f: _Frames, expected_of) -> Tuple[np.ndarray, np.ndarray]:
+def _path_misses(
+    f: _Frames, expected_of, margin: float = NEAR_MARGIN
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Per frame and side, the wrist's miss and the miss the arm cannot avoid, metres: (T, 2) each.
 
@@ -394,8 +402,10 @@ def _path_misses(f: _Frames, expected_of) -> Tuple[np.ndarray, np.ndarray]:
     upper = np.linalg.norm(f.pose_before[:, [18, 19]] - f.pose_before[:, [16, 17]], axis=-1)
     fore = np.linalg.norm(f.pose_before[:, [20, 21]] - f.pose_before[:, [18, 19]], axis=-1)
     target = expected_of(before)
-    unavoidable = np.maximum(0.0, np.linalg.norm(target - shoulders, axis=-1) - (upper + fore))
-    return np.linalg.norm(after - target, axis=-1), unavoidable
+    distance = np.linalg.norm(target - shoulders, axis=-1)
+    unavoidable = np.maximum(0.0, distance - (upper + fore))
+    near = distance > (1.0 - margin) * (upper + fore)  # target near or beyond full extension
+    return np.linalg.norm(after - target, axis=-1), unavoidable, near
 
 
 def _movement_expected(f: _Frames, factor: float):
@@ -407,45 +417,73 @@ def _movement_expected(f: _Frames, factor: float):
 
 
 def _path_results(
-    name: str, label: str, f: _Frames, draw: Dict, miss: np.ndarray, unavoidable: np.ndarray
+    name: str,
+    label: str,
+    f: _Frames,
+    draw: Dict,
+    path: Tuple[np.ndarray, np.ndarray, np.ndarray],
+    identity: bool,
 ) -> List[CheckResult]:
     """
     The path check and the recorded-residual check.
 
-    A frame passes when its miss is within the smaller of the entry's recorded residual and the
-    independent reach bound (unavoidable + REACH_SLACK), so a residual inflated to hide a wrong
-    placement does not widen the allowance. The recorded residual itself FAILs when it exceeds
-    the largest reach bound, and is REVIEW above REVIEW_RESIDUAL_M (an arm that could not reach).
+    On frames whose target is comfortably inside the arm's reach the wrist must land on it to
+    PATH_TOL. On near-singular frames (`near`) the miss may be as large as the smaller of the
+    entry's recorded residual and the independent reach bound (unavoidable + REACH_SLACK), so an
+    inflated residual does not widen the allowance. The recorded residual itself FAILs when the
+    near-singular frames do not account for it (it exceeds their largest recomputed miss), is
+    NOT EVALUATED when missing on a non-identity draw, and is REVIEW above REVIEW_RESIDUAL_M
+    (an arm that could not reach).
     """
-    recorded = float(draw.get("residual_m", 0.0))  # an identity draw records none
-    allowed = np.minimum(recorded, unavoidable + REACH_SLACK)
-    path = _verdict(f"{name}.{label}", (miss - allowed).max(axis=1), PATH_TOL, "m", f.fitted)
+    miss, unavoidable, near = path
     check = f"{name}.recorded_residual"
+    recorded = draw.get("residual_m")
+    if recorded is None and identity:
+        recorded = 0.0  # an identity draw returns the clip and records nothing
+    allowed = np.where(
+        near, np.minimum(float(recorded or 0.0), unavoidable + REACH_SLACK), PATH_TOL
+    )
+    results = [_verdict(f"{name}.{label}", (miss - allowed).max(axis=1), PATH_TOL, "m", f.fitted)]
+    if recorded is None:
+        results.append(_not_evaluated(check, "the draw carries no residual_m"))
+        return results
+    recorded = float(recorded)
+    counted = f.fitted[:, None] & near
     if not f.fitted.any():
-        return [path, _not_evaluated(check, "no fitted frame")]
-    ceiling = float(np.nanmax(np.where(f.fitted[:, None], unavoidable, np.nan))) + REACH_SLACK
-    if recorded > ceiling + PATH_TOL:
-        residual = CheckResult(
-            check, Status.FAIL, value=recorded, units="m", tolerance=ceiling,
-            reason=f"recorded residual {recorded:.6g} m, targets are at most {ceiling:.6g} m out of reach",
-        )  # fmt: skip
+        results.append(_not_evaluated(check, "no fitted frame"))
+        return results
+    accounted = float(np.max(np.where(counted, miss, 0.0)))  # 0 when no frame is near-singular
+    if recorded > accounted + PATH_TOL:
+        results.append(
+            CheckResult(
+                check, Status.FAIL, value=recorded, units="m", tolerance=accounted + PATH_TOL,
+                reason=f"recorded residual {recorded:.6g} m, near-singular frames miss by at most {accounted:.6g} m",
+            )  # fmt: skip
+        )
     elif recorded > REVIEW_RESIDUAL_M:
-        residual = CheckResult(
-            check, Status.REVIEW, value=recorded, units="m", tolerance=REVIEW_RESIDUAL_M,
-            reason="an arm could not reach its target; the wrist path is off by the recorded residual",
-        )  # fmt: skip
+        results.append(
+            CheckResult(
+                check, Status.REVIEW, value=recorded, units="m", tolerance=REVIEW_RESIDUAL_M,
+                reason="an arm could not reach its target; the wrist path is off by the recorded residual",
+            )  # fmt: skip
+        )
     else:
-        residual = CheckResult(check, Status.PASS, value=recorded, units="m", tolerance=ceiling)
-    return [path, residual]
+        results.append(
+            CheckResult(
+                check, Status.PASS, value=recorded, units="m", tolerance=accounted + PATH_TOL
+            )
+        )
+    return results
 
 
 def _movement_check(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
     name = snapshot.name
     f = _Frames(snapshot, ctx)
-    miss, unavoidable = _path_misses(f, _movement_expected(f, float(snapshot.draw["factor"])))
+    factor = float(snapshot.draw["factor"])
+    path = _path_misses(f, _movement_expected(f, factor))
     return (
         [_bone_lengths(name, f)]
-        + _path_results(name, "torso_path_scaling", f, snapshot.draw, miss, unavoidable)
+        + _path_results(name, "torso_path_scaling", f, snapshot.draw, path, factor == 1.0)
         + [_wrist_moved(name, f, snapshot.draw)]
     )
 
@@ -454,10 +492,10 @@ def _location_check(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResu
     name = snapshot.name
     f = _Frames(snapshot, ctx)
     offset = np.asarray(snapshot.draw["offset_mm"], dtype=np.float64) / 1000.0
-    miss, unavoidable = _path_misses(f, lambda before: before + offset)
+    path = _path_misses(f, lambda before: before + offset)
     return (
         [_bone_lengths(name, f)]
-        + _path_results(name, "torso_offset", f, snapshot.draw, miss, unavoidable)
+        + _path_results(name, "torso_offset", f, snapshot.draw, path, not offset.any())
         + [_wrist_moved(name, f, snapshot.draw)]
     )
 

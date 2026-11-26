@@ -199,8 +199,9 @@ def test_movement_size_inflated_residual_hides_nothing():
     snapshot, ctx = make_snapshot("body.movement_size", draw_overrides={"factor": 1.15})
     bad = _draw(snapshot, factor=1.15 * 1.6, residual_m=0.05)
     results = _check(bad, ctx)
+    # the recomputed miss against the wrong target is itself large, so the residual is
+    # "accounted for"; the path check is what fails
     assert results["torso_path_scaling"].status == Status.FAIL
-    assert results["recorded_residual"].status == Status.FAIL
 
 
 def test_location_jitter_inflated_residual_hides_nothing():
@@ -211,6 +212,35 @@ def test_location_jitter_inflated_residual_hides_nothing():
     results = _check(bad, ctx)
     assert results["torso_offset"].status == Status.FAIL
     assert results["recorded_residual"].status == Status.FAIL
+
+
+def test_small_error_with_inflated_residual_on_reachable_frames():
+    # a straight-arm-free clip: shoulders and elbows leave every target well inside reach
+    clip = synthetic_clip()
+    rotations = clip.rotations.copy()
+    rotations[:, 18, 1] = np.radians(60.0)
+    rotations[:, 19, 1] = -np.radians(60.0)
+    snapshot, ctx = make_snapshot(
+        "body.location_jitter", clip=clip.replace(rotations=rotations),
+        draw_overrides={"offset_mm": [10.0, -5.0, 8.0]},
+    )  # fmt: skip
+    results = _check(snapshot, ctx)
+    assert results["torso_offset"].status == Status.PASS, results["torso_offset"]
+    assert snapshot.draw["residual_m"] < 1e-9  # every frame is reachable
+    bad = _draw(snapshot, offset_mm=[10.0, -5.0, 13.0], residual_m=0.015)  # 5 mm off, 15 mm claimed
+    results = _check(bad, ctx)
+    assert results["torso_offset"].status == Status.FAIL
+    assert results["recorded_residual"].status == Status.FAIL
+
+
+def test_residual_absent_not_evaluated_unless_identity():
+    snapshot, ctx = make_snapshot(
+        "body.location_jitter", draw_overrides={"offset_mm": [10.0, -5.0, 8.0]}
+    )
+    bad = dataclasses.replace(
+        snapshot, draw={k: v for k, v in snapshot.draw.items() if k != "residual_m"}
+    )
+    assert _check(bad, ctx)["recorded_residual"].status == Status.NOT_EVALUATED
 
 
 def test_movement_size_torso_rotation_not_absorbed():
