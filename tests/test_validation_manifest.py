@@ -145,3 +145,27 @@ def test_generate_records_skip_and_gate(tmp_path):
     assert rec.sampled["scene.uncentre"] == {"skipped": "no_camera"}
     assert rec.sampled["scene.scale"] == {"gated": True}
     assert rec.profile["sha256"] is None and rec.fallbacks == {"scene.uncentre": "no_camera"}
+
+
+@requires_smplx
+def test_generate_run_rejects_duplicate_clip_ids(tmp_path):
+    profile = load_profile(PROFILE)
+    clip = synthetic_clip(6)
+    with pytest.raises(ValueError, match="duplicate clip_id"):
+        generate_run([clip, clip], profile, get_skeleton(), tmp_path, 1, 1)
+    assert not (tmp_path / "manifest.jsonl").exists()
+
+
+@requires_smplx
+def test_generate_run_source_reuse_and_conflict(tmp_path):
+    profile = load_profile(PROFILE)
+    clip = synthetic_clip(6)
+    generate_run([clip], profile, get_skeleton(), tmp_path, 1, 1)
+    source = tmp_path / "sources" / f"{clip.clip_id}.npz"
+    stamp = source.stat().st_mtime_ns
+    generate_run([clip], profile, get_skeleton(), tmp_path, 2, 1)  # same clip: source untouched
+    assert source.stat().st_mtime_ns == stamp
+    other = clip.replace(fps=float(clip.fps) + 5.0)
+    with pytest.raises(FileExistsError, match="different clip"):
+        generate_run([other], profile, get_skeleton(), tmp_path, 3, 1)
+    assert len(list((tmp_path / "samples").glob("*.npz"))) == 2

@@ -255,9 +255,14 @@ def generate_run(
 
     Raises:
         FileExistsError: a sample id of this run already has a `samples/<id>.npz`; nothing is
-            written then.
+            written then, or a different clip already sits at `sources/<clip_id>.npz`.
+        ValueError: two clips share a `clip_id`.
     """
     run_dir = Path(run_dir)
+    clip_ids = [c.clip_id for c in clips]
+    duplicates = sorted({c for c in clip_ids if clip_ids.count(c) > 1})
+    if duplicates:
+        raise ValueError(f"duplicate clip_id in one run: {duplicates}")
     ids = {
         (c.clip_id, v): sample_id(c.clip_id, profile.name, base_seed, v)
         for c in clips
@@ -266,6 +271,12 @@ def generate_run(
     for sid in ids.values():
         if (run_dir / "samples" / f"{sid}.npz").exists():
             raise FileExistsError(f"sample {sid} already exists in {run_dir}")
+    clip_shas = {}
+    for clip in clips:
+        clip_shas[clip.clip_id] = fingerprint(clip)
+        source_path = run_dir / "sources" / f"{clip.clip_id}.npz"
+        if source_path.exists() and fingerprint(load_source(source_path)) != clip_shas[clip.clip_id]:
+            raise FileExistsError(f"{source_path} holds a different clip with the same clip_id")
     profile_sha = None
     if profile_path is not None:
         profile_sha = hashlib.sha256(Path(profile_path).read_bytes()).hexdigest()
@@ -273,7 +284,9 @@ def generate_run(
     records: List[ManifestRecord] = []
     for clip in clips:
         source_path = run_dir / "sources" / f"{clip.clip_id}.npz"
-        clip_sha = save_source(clip, source_path)
+        clip_sha = clip_shas[clip.clip_id]
+        if not source_path.exists():
+            save_source(clip, source_path)
         for variant in range(variants):
             seed = derive_seed(base_seed, variant)
             run_profile = dataclasses.replace(profile, seed=seed)
