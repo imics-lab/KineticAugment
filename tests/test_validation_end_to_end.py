@@ -184,3 +184,25 @@ def test_validate_run_removes_stale_reports_only_for_full_runs(tmp_path):
     validate_run(tmp_path, get_skeleton())
     assert not stale.exists()
     assert (tmp_path / "validation" / f"{first}.json").exists()
+
+
+@requires_smplx
+@pytest.mark.parametrize("dropped", ["body.joint_coupled_noise", "body.tier1_arm_joints"])
+def test_every_entry_enabled_but_one_arm_noise(tmp_path, dropped):
+    """All of `ORDER` at probability 1 (one arm-noise entry off, as the two conflict): no FAIL."""
+    profile = load_profile(
+        DEFAULT, enable=[n for n in ORDER if n != dropped], disable=[dropped]
+    )
+    for entry in profile.entries:
+        if entry.enabled:
+            entry.probability = 1.0
+    assert {e.name for e in profile.entries if e.enabled} == set(ORDER) - {dropped}
+    manifest = _generate(tmp_path, profile=profile)
+    summary = validate_run(tmp_path, get_skeleton())
+    assert summary["errors"] == {}
+    assert summary["by_status"].get("FAIL", 0) == 0, summary["failed"]
+    assert summary["samples"] == len(manifest) == 1
+    sid = next(iter(manifest))
+    report = json.loads((tmp_path / "validation" / f"{sid}.json").read_text())
+    assert [st["name"] for st in report["steps"]] == [n for n in ORDER if n != dropped]
+    assert not any(st["gated"] for st in report["steps"])
