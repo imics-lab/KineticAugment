@@ -1,4 +1,5 @@
-"""Validation of the week-4 augmentations: result types, replay snapshots and (later) checks."""
+"""Validation of the week-4 augmentations: result types, manifest, replay snapshots,
+per-entry checks and the validator."""
 
 from .replay import ReplayResult, replay
 from .results import CheckResult, Status, compare_draws, to_jsonable, worst

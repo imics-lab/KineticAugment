@@ -62,10 +62,10 @@ def _bone_change_mm(base: ClipOutputs, aug: ClipOutputs) -> float:
 def _wrist_jitter(outputs: ClipOutputs) -> float:
     wrists = outputs.pose_world[:, list(WRISTS)]
     if len(wrists) < 3:
-        return 0.0
+        return float("nan")
     second = np.abs(wrists[2:] - 2.0 * wrists[1:-1] + wrists[:-2])
     second = second[np.isfinite(second)]
-    return float(second.mean()) if len(second) else 0.0
+    return float(second.mean()) if len(second) else float("nan")
 
 
 def _face_spread_mm(outputs: ClipOutputs) -> float:
@@ -139,7 +139,9 @@ def measure(base: ClipOutputs, aug: ClipOutputs, aligned: bool) -> Dict[str, flo
         out["wrist_moved_mm_max"] = _wrist_moved_mm(base, aug)
         out["bone_length_change_mm_max"] = _bone_change_mm(base, aug)
     jitter_base, jitter_aug = _wrist_jitter(base), _wrist_jitter(aug)
-    if jitter_base > 1e-12:
+    if np.isnan(jitter_base) or np.isnan(jitter_aug):
+        out["jitter_ratio"] = float("nan")
+    elif jitter_base > 1e-12:
         out["jitter_ratio"] = jitter_aug / jitter_base
     else:
         out["jitter_ratio"] = 1.0 if jitter_aug <= 1e-12 else float("inf")

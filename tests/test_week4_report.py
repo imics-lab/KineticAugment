@@ -144,3 +144,12 @@ def test_measure_keeps_old_keys():
     }
     assert old <= set(out)
     assert {f"in_frame_pct_{p}" for p in ("left_hand", "right_hand", "face", "arms")} <= set(out)
+
+
+@requires_smplx
+def test_jitter_unavailable_is_nan():
+    base = base_outputs()
+    nan_pose = dataclasses.replace(base, pose_world=np.full_like(base.pose_world, np.nan))
+    assert np.isnan(report._wrist_jitter(nan_pose))
+    assert np.isnan(measure(base, nan_pose, aligned=False)["jitter_ratio"])
+    assert np.isnan(measure(nan_pose, base, aligned=False)["jitter_ratio"])
