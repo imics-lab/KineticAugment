@@ -369,16 +369,30 @@ def test_handshape_jitter_drift():
     draw = sample(aug, clip, 3)
     assert not draw.get("fallback")
     json.dumps(draw)
-    drift = np.asarray(draw["drift_deg"]["left"])
-    assert drift.shape == (40, 5)
-    assert np.ptp(drift[:, 1:], axis=0).max() > 0.5
-    assert drift.max() <= 2.0 * aug.ranges["thumb_open_sigma_deg"] * draw["scale"] + 1e-9
+    assert np.asarray(draw["drift_deg"]["left"]).shape == (40, 5)
     out = aug.apply(clip, draw, make_ctx())
-    assert not np.allclose(out.rotations[0, 25:40], out.rotations[20, 25:40]) or not np.allclose(
-        out.rotations[0, 25:40], clip.rotations[0, 25:40]
-    )
     for side in ("left", "right"):
+        d = np.asarray(draw["drift_deg"][side])
+        feats = features(clip, side)
+        margins = bend_margins(feats)
+        sel = selected_fingers(feats)
+        r = aug.ranges
+        for f, name in enumerate(FINGERS):
+            if name == "thumb":
+                key = (
+                    "thumb_open_sigma_deg" if draw["thumb_open"][side] else "thumb_closed_sigma_deg"
+                )
+                cap = 2.0 * r[key] * draw["scale"]
+            else:
+                cap = r["selected_cap_deg" if sel[f] else "nonselected_cap_deg"]
+                if np.isfinite(margins[f]):
+                    cap = min(cap, max(0.0, margins[f] - r["boundary_margin_deg"]))
+                cap *= draw["scale"]
+            assert np.abs(d[:, f]).max() <= r["drift_fraction"] * cap + 1e-9, name
+            if cap > 0:
+                assert np.ptp(d[:, f]) > 0.0, name  # drifts over the frames
         assert not features_changed(features(clip, side), features(out, side))
+    assert not np.array_equal(out.rotations, clip.rotations, equal_nan=True)
 
 
 def test_handshape_jitter_accepted_draws_preserve_handshape():
@@ -470,3 +484,16 @@ def test_lowpass_noise_rejects_low_fps_and_is_unit_scale():
     noise = lowpass_noise(rng, 3000, 3, fps=30.0, cutoff_hz=1.0)
     assert noise.shape == (3000, 3)
     assert 0.5 < noise.std() < 1.5
+
+
+def test_handshape_jitter_tiny_cap_is_fast():
+    import time
+
+    clip = pose_finger_bend(zero_clip(frames=3), FLEXED_MIN_DEG + 10.0 + 1e-6)
+    aug = HandshapeJitter()
+    started = time.time()
+    for seed in range(5):
+        draw = sample(aug, clip, seed)
+        mid = FINGER_SLOTS["middle"]
+        assert abs(draw["offsets_deg"]["left"][mid[0]][0]) < 1e-3
+    assert time.time() - started < 30.0

@@ -177,7 +177,8 @@ class HandshapeJitter(ClipAugmentation):
                 cap = min(cap, max(0.0, float(margins[f]) - float(r["boundary_margin_deg"])))
             sigma, cap = sigma * scale, cap * scale
             caps[f] = cap
-            delta = float(truncated_normal(rng, sigma, cap)) if cap > 0 else 0.0
+            # sigma capped at cap keeps the rejection sampling fast when cap is tiny
+            delta = float(truncated_normal(rng, min(sigma, cap), cap)) if cap > 0 else 0.0
             u = float(rng.uniform(0.3, 0.7))
             split[f] = u
             s0, s1, s2 = FINGER_SLOTS[name]
@@ -229,6 +230,7 @@ class HandshapeJitter(ClipAugmentation):
             return apply_finger_offsets(rotations, rest_joints, side, offsets, frames=frames)
         out = np.array(rotations, dtype=np.float64, copy=True)
         sel = np.arange(len(out)) if frames is None else np.arange(len(out))[np.asarray(frames)]
+        rest = rest_joints
         for t in sel:
             per = np.array(offsets, dtype=np.float64, copy=True)
             for f, name in enumerate(FINGERS):
@@ -241,7 +243,7 @@ class HandshapeJitter(ClipAugmentation):
                     per[s0, 0] += float(split[f]) * d
                     per[s1, 0] += pip
                     per[s2, 0] += _DIP_RATIO[name] * pip
-            out = apply_finger_offsets(out, rest_joints, side, per, frames=[t])
+            out[t : t + 1] = apply_finger_offsets(out[t : t + 1], rest, side, per)
         return out
 
     def sample(self, rng: np.random.Generator, clip: ClipData, ctx: Any) -> Dict[str, Any]:
