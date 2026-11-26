@@ -1,0 +1,119 @@
+"""Manifest, source/sample snapshots and `generate_run`."""
+
+import json
+
+import numpy as np
+import pytest
+
+from kinetic_augment.augmentations.profile import load_profile, profile_from_dict
+from kinetic_augment.augmentations.outputs import build_outputs
+from kinetic_augment.validation.manifest import (
+    ManifestRecord,
+    derive_seed,
+    generate_run,
+    load_sample,
+    load_source,
+    read_manifest,
+    sample_id,
+    save_sample,
+    save_source,
+)
+from kinetic_augment.validation.snapshots import fingerprint
+from tests.clip_fixtures import REPO, get_skeleton, synthetic_clip
+from tests.hand_assets import requires_smplx
+
+PROFILE = REPO / "configs" / "slr_week4_default.yaml"
+
+
+def test_sample_id_and_seed():
+    assert sample_id("01991", "p", 7, 2) == "01991__p__b7__v2"
+    assert derive_seed(7, 0) == derive_seed(7, 0)
+    assert derive_seed(7, 0) != derive_seed(7, 1)
+
+
+@requires_smplx
+@pytest.mark.parametrize("with_camera", [True, False])
+def test_source_round_trip(tmp_path, with_camera):
+    clip = synthetic_clip(8)
+    if with_camera:
+        cam = clip.camera
+        clip = clip.replace(
+            camera=type(cam)(cam.scale, cam.offset, 0.01, (640, 480), {"pose": 1.5}, ("hands",)),
+            gloss="book",
+        )
+    else:
+        clip = clip.replace(camera=None)
+    path = tmp_path / "s.npz"
+    digest = save_source(clip, path)
+    loaded = load_source(path)
+    assert digest == fingerprint(clip) == fingerprint(loaded)
+    assert (loaded.camera is None) == (not with_camera)
+    assert loaded.blendshape_names == clip.blendshape_names
+
+
+@requires_smplx
+def test_sample_round_trip(tmp_path):
+    clip = synthetic_clip(8)
+    out = build_outputs(clip, get_skeleton())
+    path = tmp_path / "o.npz"
+    save_sample(out, path)
+    back = load_sample(path)
+    assert back.vertices is None
+    assert fingerprint(back) == fingerprint(out.__class__(**{**out.__dict__, "vertices": None}))
+    out2 = build_outputs(clip.replace(camera=None), get_skeleton())
+    save_sample(out2, path)
+    back2 = load_sample(path)
+    assert back2.pose_image is None and back2.hands_image is None and back2.face_image is None
+
+
+@requires_smplx
+def test_generate_run_writes_manifest(tmp_path):
+    profile = load_profile(PROFILE)
+    before = profile.seed
+    clip = synthetic_clip(12)
+    recs = generate_run([clip], profile, get_skeleton(), tmp_path, 3, 2, profile_path=PROFILE)
+    assert profile.seed == before
+    lines = (tmp_path / "manifest.jsonl").read_text().splitlines()
+    assert len(lines) == 2 == len(recs)
+    manifest = read_manifest(tmp_path)
+    enabled = [e.name for e in profile.entries if e.enabled]
+    for line, rec in zip(lines, recs):
+        json.loads(line)
+        assert ManifestRecord.from_json(line).sample_id == rec.sample_id
+        assert (tmp_path / "samples" / f"{rec.sample_id}.npz").exists()
+        assert manifest[rec.sample_id].seed == derive_seed(3, rec.variant)
+        resolved = profile_from_dict(rec.profile["resolved"])
+        assert resolved.seed == rec.seed
+        assert rec.profile["sha256"] and rec.source["clip_sha256"] == fingerprint(clip)
+        assert set(enabled) <= set(rec.sampled)
+        assert len(rec.pivot) == 3
+    assert (tmp_path / "sources" / "synthetic.npz").exists()
+
+
+@requires_smplx
+def test_generate_refuses_overwrite(tmp_path):
+    profile = load_profile(PROFILE)
+    clip = synthetic_clip(8)
+    generate_run([clip], profile, get_skeleton(), tmp_path, 1, 1)
+    with pytest.raises(FileExistsError):
+        generate_run([clip], profile, get_skeleton(), tmp_path, 1, 1)
+
+
+@requires_smplx
+def test_generate_records_skip_and_gate(tmp_path):
+    data = {
+        "profile_name": "t",
+        "seed": 1,
+        "schema_version": 1,
+        "regions": {
+            "scene": {
+                "uncentre": {"enabled": True, "probability": 1.0, "ranges": {}},
+                "scale": {"enabled": True, "probability": 0.0, "ranges": {}},
+            }
+        },
+    }
+    clip = synthetic_clip(8).replace(camera=None)
+    rec = generate_run([clip], profile_from_dict(data), get_skeleton(), tmp_path, 1, 1)[0]
+    assert rec.sampled["scene.uncentre"] == {"skipped": "no_camera"}
+    assert rec.sampled["scene.scale"] == {"gated": True}
+    assert rec.profile["sha256"] is None and rec.fallbacks == {"scene.uncentre": "no_camera"}
