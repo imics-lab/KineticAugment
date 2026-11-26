@@ -61,7 +61,10 @@ def test_body_entries_pass(name, draw):
     results = checks.run_step(snapshot, ctx)
     assert not [r for r in results if r.status == Status.FAIL], results
     own = checks.CHECKS[name].check(snapshot, ctx)
-    assert own and all(r.status == Status.PASS for r in own), own
+    # an arm that cannot reach a target is REVIEW on the recorded residual, nothing else
+    assert own and all(
+        r.status == Status.PASS or r.name.endswith("recorded_residual") for r in own
+    ), own
 
 
 def test_body_checks_registered():
@@ -192,6 +195,55 @@ def test_movement_size_wrong_factor():
     assert _check(bad, ctx)["torso_path_scaling"].status == Status.FAIL
 
 
+def test_movement_size_inflated_residual_hides_nothing():
+    snapshot, ctx = make_snapshot("body.movement_size", draw_overrides={"factor": 1.15})
+    bad = _draw(snapshot, factor=1.15 * 1.6, residual_m=0.05)
+    results = _check(bad, ctx)
+    assert results["torso_path_scaling"].status == Status.FAIL
+    assert results["recorded_residual"].status == Status.FAIL
+
+
+def test_location_jitter_inflated_residual_hides_nothing():
+    snapshot, ctx = make_snapshot(
+        "body.location_jitter", draw_overrides={"offset_mm": [10.0, -5.0, 8.0]}
+    )
+    bad = _draw(snapshot, offset_mm=[10.0, -5.0, 30.0], residual_m=0.05)
+    results = _check(bad, ctx)
+    assert results["torso_offset"].status == Status.FAIL
+    assert results["recorded_residual"].status == Status.FAIL
+
+
+def test_movement_size_torso_rotation_not_absorbed():
+    snapshot, ctx = make_snapshot("body.movement_size", draw_overrides={"factor": 1.15})
+    rot = snapshot.after.rotations.copy()
+    rot[:, 9] += np.array([0.0, 0.1, 0.0])  # spine3 twists the whole upper body
+    assert _check(_after(snapshot, rotations=rot), ctx)["torso_path_scaling"].status == Status.FAIL
+
+
+def test_recorded_residual_review_when_arm_cannot_reach():
+    snapshot, ctx = make_snapshot(
+        "body.location_jitter", draw_overrides={"offset_mm": [10.0, -5.0, 8.0]}
+    )
+    assert snapshot.draw["residual_m"] > 0.010  # the synthetic arms straighten at the ends
+    assert _check(snapshot, ctx)["recorded_residual"].status == Status.REVIEW
+
+
+def test_wrist_moved_not_evaluated_without_fitted_frames():
+    clip = synthetic_clip()
+    clip = clip.replace(body_ok=np.zeros_like(clip.body_ok))
+    snapshot, ctx = make_snapshot("body.joint_coupled_noise", clip=clip)
+    assert _check(snapshot, ctx)["wrist_moved_mm_max"].status == Status.NOT_EVALUATED
+
+
+def test_limb_length_missing_residual_not_evaluated():
+    snapshot, ctx = make_snapshot(
+        "body.limb_length_scaling", draw_overrides={"factors": {"upper_arm": 1.05, "forearm": 1.04}}
+    )
+    draw = {k: v for k, v in snapshot.draw.items() if k != "residual_m"}
+    bad = dataclasses.replace(snapshot, draw=draw)
+    assert _check(bad, ctx)["recorded_residual"].status == Status.NOT_EVALUATED
+
+
 def test_movement_size_stretches_bone():
     snapshot, ctx = make_snapshot("body.movement_size", draw_overrides={"factor": 1.15})
     rest = snapshot.after.rest_joints.copy()
@@ -229,7 +281,11 @@ def test_body_checks_ignore_unfitted_frames(name):
     overrides = dict(PASSING)[name] if name in dict(PASSING) else {}
     snapshot, ctx = make_snapshot(name, clip=clip, draw_overrides=overrides)
     results = checks.CHECKS[name].check(snapshot, ctx)
-    assert all(r.status in (Status.PASS, Status.NOT_EVALUATED) for r in results), results
+    assert all(
+        r.status in (Status.PASS, Status.NOT_EVALUATED)
+        or (r.status == Status.REVIEW and r.name.endswith("recorded_residual"))
+        for r in results
+    ), results
 
 
 @pytest.mark.parametrize("name", BODY)

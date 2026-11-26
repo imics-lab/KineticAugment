@@ -29,16 +29,26 @@ from .universal import EXACT_TOL, _not_evaluated
 # The measured maxima are float noise (~1e-15 m), so 2x rounded up would be a few 1e-15 and
 # fragile across platforms; the constants are rounded up to 1e-9 m instead, still 1000x tighter
 # than the 1e-6 exact tolerance.
-# Largest (|torso-frame wrist position - expected| - recorded `residual_m`) after movement_size /
-# location_jitter, metres. Arms that cannot reach a target miss by the IK residual the entry
-# records, so the error is judged against that claim, and the constant covers only how far the
-# independent recomputation can exceed it.
+# movement_size / location_jitter: the wrist's miss may not exceed the entry's recorded `residual_m`
+# by more than PATH_TOL (self-consistency; measured excess over it: 2.0e-15 m synthetic, 3.4e-16 m
+# real for movement, 2.7e-16 / 3.9e-16 for offsets).
 PATH_TOL = (
     1e-9  # measured max: movement 2.0e-15 (synthetic), 3.4e-16 (real); offset 2.7e-16, 3.9e-16
 )
+# Independent reach bound: a target beyond |T - S| > a + b cannot be reached, so the miss is at
+# least |T - S| - (a + b). The IK misses by more than that sphere clamp (the elbow is a hinge
+# about a fixed local axis and cannot always straighten fully): measured max of
+# (miss - clamp) over 12 movement factors and 18 offsets, 8.6 mm on the synthetic clip and 10.0 mm
+# on the pilot clip. Constant = 2x measured max, rounded up.
+REACH_SLACK = 0.02  # metres
+# Recorded residual above this is REVIEW (the limb entry's default `max_residual_mm`; movement
+# size and location jitter have no such range of their own).
+REVIEW_RESIDUAL_M = 0.010
 # Largest |recomputed wrist displacement - recorded `residual_m`| after limb scaling, metres.
 RESIDUAL_TOL = 1e-9  # measured max: 1.1e-15 (synthetic), 2.8e-16 (real)
-ANGLE_TOL_DEG = 1e-4  # exact rotations: float error is ~1e-12 degrees
+# Exact rotations. Measured max over 24 random draws per clip (both arm entries): joint_angles
+# 1.8e-15 deg (synthetic), 4.2e-14 deg (real); untouched joints 0.0. Float noise, so floored at 1e-9.
+ANGLE_TOL_DEG = 1e-9
 
 MIN_ELBOW_BEND_DEG = 5.0  # the anatomical floor the elbow's bend is clamped to
 
@@ -111,9 +121,9 @@ def _relative_angle_deg(before: np.ndarray, after: np.ndarray) -> np.ndarray:
     return np.degrees(np.arctan2(np.linalg.norm(vee, axis=-1), cos))
 
 
-def _torso_paths(pose: np.ndarray) -> np.ndarray:
+def _torso_frame(pose: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """
-    (T, 2, 3) wrist coordinates (left, right) in each frame's torso frame; NaN where unposed.
+    Per-frame torso origin (T, 3) and axes (T, 3, 3, rows are the axes) from posed joints.
 
     Origin: mid-shoulder. x: left shoulder to right shoulder. y: spine3 to neck made orthogonal
     to x. z: x cross y.
@@ -125,10 +135,12 @@ def _torso_paths(pose: np.ndarray) -> np.ndarray:
     up = pose[:, _NECK] - pose[:, _SPINE3]
     y = up - np.sum(up * x, axis=-1, keepdims=True) * x
     y = y / np.linalg.norm(y, axis=-1, keepdims=True)
-    z = np.cross(x, y)
-    axes = np.stack([x, y, z], axis=1)  # (T, 3, 3), rows are the axes
-    wrists = pose[:, [20, 21]] - origin[:, None]
-    return np.einsum("tsj,tkj->tsk", wrists, axes)
+    return origin, np.stack([x, y, np.cross(x, y)], axis=1)
+
+
+def _to_torso(points: np.ndarray, origin: np.ndarray, axes: np.ndarray) -> np.ndarray:
+    """(T, N, 3) world points in the torso frame (origin, axes)."""
+    return np.einsum("tnj,tkj->tnk", points - origin[:, None], axes)
 
 
 # --------------------------------------------------------------------------- results
@@ -180,7 +192,9 @@ def _wrist_moved(name: str, f: _Frames, draw: Dict) -> CheckResult:
         return _not_evaluated(check, "the draw carries no wrist_moved_mm_max")
     move = np.linalg.norm(f.pose_after[:, [20, 21]] - f.pose_before[:, [20, 21]], axis=-1)
     move = move[np.isfinite(move)]
-    measured = float(move.max() * 1000.0) if move.size else 0.0
+    if not move.size:
+        return _not_evaluated(check, "no fitted frame with finite wrists")
+    measured = float(move.max() * 1000.0)
     diff = abs(measured - float(recorded))
     status = Status.PASS if diff <= 1e-6 else Status.FAIL
     return CheckResult(
@@ -341,7 +355,11 @@ def _limb_check(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
         limit = EXACT_TOL if fallback else float(ctx.ranges["max_residual_mm"]) / 1000.0 + EXACT_TOL
         results.append(_verdict(f"{name}.wrists_stay", displacement, limit, "m", f.fitted))
     recorded = draw.get("residual_m")
-    if retargeted and recorded is not None:
+    if retargeted and recorded is None:
+        results.append(
+            _not_evaluated(f"{name}.recorded_residual", "the draw carries no residual_m")
+        )
+    elif retargeted:
         finite = np.isfinite(displacement[f.fitted]).any()
         diff = abs(float(np.nanmax(displacement[f.fitted])) - float(recorded)) if finite else np.nan
         results.append(
@@ -360,45 +378,88 @@ def _limb_bounds(draw: Dict, ctx: CheckContext):
 # --------------------------------------------------------------------------- IK-placed wrists
 
 
-def _movement_error(f: _Frames, factor: float) -> np.ndarray:
-    """Per frame: largest |wrist torso position - the position the factor demands|, metres."""
-    before, after = _torso_paths(f.pose_before), _torso_paths(f.pose_after)
-    centroid = np.nanmean(np.where(f.fitted[:, None, None], before, np.nan), axis=0)
-    expected = centroid + factor * (before - centroid)
-    return np.linalg.norm(after - expected, axis=-1).max(axis=1)
+def _path_misses(f: _Frames, expected_of) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Per frame and side, the wrist's miss and the miss the arm cannot avoid, metres: (T, 2) each.
+
+    Both clips' wrists are read in `before`'s torso frame, so a torso that moved in `after` is
+    not absorbed. `expected_of(before_paths)` gives the target in that frame. The unavoidable
+    miss is how far the target lies beyond the arm's reach: |T - S| - (a + b), with S the
+    shoulder and a, b the bone lengths before, floored at 0.
+    """
+    origin, axes = _torso_frame(f.pose_before)
+    before = _to_torso(f.pose_before[:, [20, 21]], origin, axes)
+    after = _to_torso(f.pose_after[:, [20, 21]], origin, axes)
+    shoulders = _to_torso(f.pose_before[:, [16, 17]], origin, axes)
+    upper = np.linalg.norm(f.pose_before[:, [18, 19]] - f.pose_before[:, [16, 17]], axis=-1)
+    fore = np.linalg.norm(f.pose_before[:, [20, 21]] - f.pose_before[:, [18, 19]], axis=-1)
+    target = expected_of(before)
+    unavoidable = np.maximum(0.0, np.linalg.norm(target - shoulders, axis=-1) - (upper + fore))
+    return np.linalg.norm(after - target, axis=-1), unavoidable
 
 
-def _offset_error(f: _Frames, offset_m: np.ndarray) -> np.ndarray:
-    before, after = _torso_paths(f.pose_before), _torso_paths(f.pose_after)
-    return np.linalg.norm(after - (before + offset_m), axis=-1).max(axis=1)
+def _movement_expected(f: _Frames, factor: float):
+    def expected(before):
+        centroid = np.nanmean(np.where(f.fitted[:, None, None], before, np.nan), axis=0)
+        return centroid + factor * (before - centroid)
+
+    return expected
 
 
-def _recorded_miss(draw: Dict) -> float:
-    """The IK miss the entry recorded (m); 0 when it recorded none (an identity draw)."""
-    return float(draw.get("residual_m", 0.0))
+def _path_results(
+    name: str, label: str, f: _Frames, draw: Dict, miss: np.ndarray, unavoidable: np.ndarray
+) -> List[CheckResult]:
+    """
+    The path check and the recorded-residual check.
+
+    A frame passes when its miss is within the smaller of the entry's recorded residual and the
+    independent reach bound (unavoidable + REACH_SLACK), so a residual inflated to hide a wrong
+    placement does not widen the allowance. The recorded residual itself FAILs when it exceeds
+    the largest reach bound, and is REVIEW above REVIEW_RESIDUAL_M (an arm that could not reach).
+    """
+    recorded = float(draw.get("residual_m", 0.0))  # an identity draw records none
+    allowed = np.minimum(recorded, unavoidable + REACH_SLACK)
+    path = _verdict(f"{name}.{label}", (miss - allowed).max(axis=1), PATH_TOL, "m", f.fitted)
+    check = f"{name}.recorded_residual"
+    if not f.fitted.any():
+        return [path, _not_evaluated(check, "no fitted frame")]
+    ceiling = float(np.nanmax(np.where(f.fitted[:, None], unavoidable, np.nan))) + REACH_SLACK
+    if recorded > ceiling + PATH_TOL:
+        residual = CheckResult(
+            check, Status.FAIL, value=recorded, units="m", tolerance=ceiling,
+            reason=f"recorded residual {recorded:.6g} m, targets are at most {ceiling:.6g} m out of reach",
+        )  # fmt: skip
+    elif recorded > REVIEW_RESIDUAL_M:
+        residual = CheckResult(
+            check, Status.REVIEW, value=recorded, units="m", tolerance=REVIEW_RESIDUAL_M,
+            reason="an arm could not reach its target; the wrist path is off by the recorded residual",
+        )  # fmt: skip
+    else:
+        residual = CheckResult(check, Status.PASS, value=recorded, units="m", tolerance=ceiling)
+    return [path, residual]
 
 
 def _movement_check(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
     name = snapshot.name
     f = _Frames(snapshot, ctx)
-    err = _movement_error(f, float(snapshot.draw["factor"])) - _recorded_miss(snapshot.draw)
-    return [
-        _bone_lengths(name, f),
-        _verdict(f"{name}.torso_path_scaling", err, PATH_TOL, "m", f.fitted),
-        _wrist_moved(name, f, snapshot.draw),
-    ]
+    miss, unavoidable = _path_misses(f, _movement_expected(f, float(snapshot.draw["factor"])))
+    return (
+        [_bone_lengths(name, f)]
+        + _path_results(name, "torso_path_scaling", f, snapshot.draw, miss, unavoidable)
+        + [_wrist_moved(name, f, snapshot.draw)]
+    )
 
 
 def _location_check(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
     name = snapshot.name
     f = _Frames(snapshot, ctx)
     offset = np.asarray(snapshot.draw["offset_mm"], dtype=np.float64) / 1000.0
-    err = _offset_error(f, offset) - _recorded_miss(snapshot.draw)
-    return [
-        _bone_lengths(name, f),
-        _verdict(f"{name}.torso_offset", err, PATH_TOL, "m", f.fitted),
-        _wrist_moved(name, f, snapshot.draw),
-    ]
+    miss, unavoidable = _path_misses(f, lambda before: before + offset)
+    return (
+        [_bone_lengths(name, f)]
+        + _path_results(name, "torso_offset", f, snapshot.draw, miss, unavoidable)
+        + [_wrist_moved(name, f, snapshot.draw)]
+    )
 
 
 def _movement_bounds(draw: Dict, ctx: CheckContext):
