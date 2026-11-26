@@ -114,3 +114,29 @@ def test_replay_flags_in_place_mutation(tmp_path, monkeypatch):
     flags = {s.name: s.mutated for s in result.snapshots}
     assert flags["body.movement_size"] is True
     assert not any(v for k, v in flags.items() if k != "body.movement_size")
+
+
+@requires_smplx
+@pytest.mark.parametrize("drift_deg", [0.0, 1.5])
+def test_replay_joint_coupled_noise(tmp_path, drift_deg):
+    profile = load_profile(DEFAULT, disable=["body.tier1_arm_joints"])
+    entry = profile.entry("body.joint_coupled_noise")
+    entry.enabled, entry.probability = True, 1.0
+    entry.ranges["drift_deg"] = drift_deg
+    record = _generate(tmp_path, synthetic_clip(24), profile)
+    assert (record.sampled["body.joint_coupled_noise"]["drift"] is not None) == (drift_deg > 0)
+    result = replay(record, tmp_path, get_skeleton())
+    assert all(s == Status.PASS for s in _status(result).values()), _status(result)
+    assert "body.joint_coupled_noise" in [s.name for s in result.snapshots]
+
+
+@requires_smplx
+def test_replay_gated_entry(tmp_path):
+    profile = _profile()
+    profile.entry("body.movement_size").probability = 0.0
+    record = _generate(tmp_path, synthetic_clip(24), profile)
+    assert record.sampled["body.movement_size"] == {"gated": True}
+    result = replay(record, tmp_path, get_skeleton())
+    assert all(s == Status.PASS for s in _status(result).values()), _status(result)
+    snap = {s.name: s for s in result.snapshots}["body.movement_size"]
+    assert snap.gated and snap.after is snap.before

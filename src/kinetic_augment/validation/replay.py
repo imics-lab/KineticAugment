@@ -34,7 +34,12 @@ _MAX_LISTED = 8
 
 @dataclass
 class ReplayResult:
-    """A replayed sample: its snapshots, base context, per-step ranges and replay checks."""
+    """
+    A replayed sample: its snapshots, base context, per-step ranges and replay checks.
+
+    `context.ranges` is empty: a check for step `name` reads `ranges[name]` (the entry's resolved
+    ranges), e.g. via `dataclasses.replace(context, ranges=ranges[name])`.
+    """
 
     record: ManifestRecord
     snapshots: List[StepSnapshot]
@@ -204,7 +209,7 @@ def replay(record: ManifestRecord, run_dir: Path, skeleton) -> ReplayResult:
         CheckResult(
             "replay.draws",
             Status.FAIL if mismatches else Status.PASS,
-            numerator=len(mismatches),
+            numerator=len({m.split(":", 1)[0] for m in mismatches}),
             denominator=len(sampled),
             reason=_listed(mismatches) if mismatches else None,
         )
