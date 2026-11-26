@@ -113,6 +113,7 @@ Augmentation Lab: `kinetic-lab` starts a local web page for comparing augmentati
 - [`configs/viewer_saved/index.md`](configs/viewer_saved/index.md)
 - [`data/index.md`](data/index.md)
 - [`data/augment_trials/index.md`](data/augment_trials/index.md)
+- [`data/generation_cache/index.md`](data/generation_cache/index.md)
 - [`data/hand_variants/index.md`](data/hand_variants/index.md)
 - [`data/hand_variants/round_trip_eval/index.md`](data/hand_variants/round_trip_eval/index.md)
 - [`data/hand_variants/test_output/index.md`](data/hand_variants/test_output/index.md)

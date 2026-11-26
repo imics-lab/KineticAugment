@@ -9,6 +9,7 @@ Run with `pytest tests/` from the repo root.
 | `test_assembly.py` | Tests assembling one SMPL-X pose from the body, hand and head fits: palm alignment, layout, mesh joints |
 | `test_body_model.py` | Joint mapping, `SMPLXWrapper` (skipped without torch/models; joint counts, deprecated `num_joints`), `SMPLXParamsContainer` |
 | `test_legacy_converters.py` | Legacy image-space converters (`kinetic_augment.legacy`); pure numpy; deprecation warnings point to the converter |
+| `test_build_generation_cache.py` | Tests the generation-cache builder's `missing_videos` (skips clips already cached, sorted) |
 | `test_converter.py` | Tests the V1 converter contract and its round trip through SMPL-X |
 | `test_extract_world_landmarks.py` | Tests that a clip's extracted landmarks do not depend on the clip processed before it |
 | `face_assets.py` | Skip marks and paths for the licensed FLAME assets and the MediaPipe face assets |
