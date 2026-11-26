@@ -416,7 +416,7 @@ class BlinkInsertion(ClipAugmentation):
         total = len(valid)
         placed: list = []
         for _ in range(n):
-            length = max(2, int(round(spec.draw(rng) * fps / 1000.0)))
+            length = max(3, int(round(spec.draw(rng) * fps / 1000.0)))
             ok = np.zeros(max(total - length + 1, 0), dtype=bool)
             for s in range(len(ok)):
                 ok[s] = bool(valid[s : s + length].all())
@@ -476,9 +476,10 @@ class BlinkInsertion(ClipAugmentation):
                         pu @ geo.y - np.interp(pu @ geo.x, lx[order], ly[order]), 0.0
                     )
                     if len(near[s]):
-                        face[fr, near[s]] += (
-                            -c * fields[s][near[s], None] * height.max() * geo.y[None, :]
-                        )
+                        pn = face[fr, near[s]]
+                        above = pn @ geo.y > np.interp(pn @ geo.x, lx[order], ly[order])
+                        idx = near[s][above]  # only skin above the lower-lid curve moves
+                        face[fr, idx] += -c * fields[s][idx, None] * height.max() * geo.y[None, :]
                     face[fr, up] += -c * height[:, None] * geo.y[None, :]
                 for j in cols:
                     scores[fr, j] = max(scores[fr, j], c)

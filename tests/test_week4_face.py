@@ -476,6 +476,31 @@ def test_blink_midpoint_closes_upper_lid_onto_lower_lid_curve():
     assert out.blendshapes[13, NAMES.index("eyeBlinkRight")] == pytest.approx(1.0)
 
 
+def test_blink_near_lid_skin_moves_down_only_above_lower_lid():
+    aug = BlinkInsertion()
+    clip = _clip(frames=40)
+    geo = face_geometry(clip.face_local, clip.face_valid)
+    out = _blink_apply(aug, clip, [[10, 7]])
+    before, after = clip.face_local[13], out.face_local[13]
+    d = (after - before) @ geo.y
+    for s in range(2):
+        lo = geo.lower_lid[s]
+        lx, ly = before[lo] @ geo.x, before[lo] @ geo.y
+        o = np.argsort(lx)
+        h = before @ geo.y - np.interp(before @ geo.x, lx[o], ly[o])
+        f = geo.field(geo.upper_lid[s], 0.003)
+        f[lo] = 0.0
+        near = np.flatnonzero((f > 0) & (f < 1) & (geo.side == s))
+        above, below = near[h[near] > 0], near[h[near] <= 0]
+        up = [p for p in geo.upper_lid[s] if f[p] > 0]
+        aperture = max(h[up].max(), 0.0)
+        assert len(above) > 0 and len(below) > 0
+        assert np.all(d[above] <= 1e-12)
+        assert (d[above] < -1e-9).any()
+        assert np.all(-d[above] <= aperture + 1e-9)  # c = 1 at the midpoint
+        assert np.allclose(after[below], before[below])
+
+
 def test_blink_changes_nothing_outside_blinks():
     aug = BlinkInsertion()
     clip = _clip(frames=40)
@@ -507,7 +532,7 @@ def test_blinks_avoid_invalid_frames_and_respect_gap():
         draw = aug.sample(np.random.default_rng(seed), clip, None)
         blinks = draw["blinks"]
         for s, length in blinks:
-            assert length >= 2
+            assert length >= 3
             assert valid[s : s + length].all()
         for (s0, l0), (s1, _) in zip(blinks, blinks[1:]):
             assert s1 - (s0 + l0) >= gap
