@@ -50,6 +50,10 @@ def make_snapshot(
         start = start.replace(gloss=gloss_for_clip(start.clip_id))
     start_fp = fingerprint(start)
     chain.run(clip)
+    assert captured, (
+        f"the step hook never fired for {name!r}: the entry was gated or skipped "
+        "(probability, or a precondition such as a camera)"
+    )
     before, after, draw = captured["before"], captured["after"], captured["draw"]
     stage = chain.augmentations[name].stage
     if stage == "clip":

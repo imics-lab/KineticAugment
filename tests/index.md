@@ -73,4 +73,5 @@ Run with `pytest tests/` from the repo root.
 | `js/` | Node tests for the Lab page's scripts and their fixture writer (see `js/index.md`) |
 | `validation_helpers.py` | `make_snapshot(name, ...)`: runs one chain entry on the synthetic clip and returns its `StepSnapshot` and `CheckContext` for the validation check tests |
 | `test_validation_scene.py` | Scene checks: each entry passes on the synthetic clip; fault injection (body-only scale, mirror without side swap, pixel-offset uncentre, wrong yaw, missing hand) |
+| `test_validation_body.py` | Body checks: each entry passes on the synthetic and pilot clips; fault injection (stretched bone, moved fingers, wrong factor / offset, wrists moved, bad recorded wrist movement) |
 | `index.md` | This index |

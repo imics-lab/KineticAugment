@@ -5,4 +5,5 @@
 | `__init__.py` | `register`, `CHECKS`, `Registration` and `run_step` (gated steps get only `no_mutation`, an unregistered name FAILs) |
 | `universal.py` | Universal checks: `no_mutation`, `draw_in_range`, `missingness`, `coverage`, `untouched_parts` |
 | `scene.py` | Scene checks: `scene.mirror` (independent reflection and side swaps), `scene.view` (Kabsch yaw/pitch, distances), `scene.scale` (3-D and image distance ratios), `scene.uncentre` (constant image shift, hands stay in frame); registered on import |
+| `body.py` | Body checks: `body.tier1_arm_joints`, `body.joint_coupled_noise` (bone lengths, hand rigidity, recomputed `wrist_moved_mm_max`, joint angles), `body.limb_length_scaling` (bone ratios, wrists stay), `body.movement_size`, `body.location_jitter` (torso-frame wrist paths); registered on import |
 | `index.md` | This index |
