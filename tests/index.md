@@ -53,6 +53,7 @@ Run with `pytest tests/` from the repo root.
 | `test_week4_profile.py` | Tests the week-4 profile loader, the proven-range comments in the shipped YAMLs, the chain's determinism, identity and stream independence |
 | `test_lab_bundle.py` | Tests the pane blob encode/decode (round trip, deltas, header) and that the week-4 demo helpers moved into `kinetic_augment.lab` still import |
 | `test_lab_chain_hook.py` | Tests the chain draw hook (none is unchanged, a hook replaces the draw before apply) and `profile_from_dict` against `load_profile` |
+| `test_validation_chain_hooks.py` | Tests the chain step hook (no effect on results, call order and before/after identity, gated and no-camera calls) and `last_context` pivot |
 | `test_week4_report.py` | Tests `report.measure`: identity gives zeros, a 1 cm wrist shift reads 10 mm, unaligned runs skip the frame-by-frame keys |
 | `test_lab_extreme.py` | Tests extreme draws: every entry's edge rule (low/high signs, mirrored axes, frame-drop keep recomputed) and the pass-through hook |
 | `test_lab_pane.py` | Tests the lab pane runner (`pane_profile`, `PaneRequest.key`, `run_pane` vs the week-4 chain, extreme truncation, speed) and the `ClipStore` |
