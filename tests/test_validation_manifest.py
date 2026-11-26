@@ -1,10 +1,13 @@
 """Manifest, source/sample snapshots and `generate_run`."""
 
+import dataclasses
 import json
 
 import numpy as np
 import pytest
 
+from kinetic_augment.augmentations.chain import AugmentationChain
+from kinetic_augment.augmentations.clip import SceneTransform
 from kinetic_augment.augmentations.profile import load_profile, profile_from_dict
 from kinetic_augment.augmentations.outputs import build_outputs
 from kinetic_augment.validation.manifest import (
@@ -18,6 +21,7 @@ from kinetic_augment.validation.manifest import (
     save_sample,
     save_source,
 )
+from kinetic_augment.validation.results import to_jsonable
 from kinetic_augment.validation.snapshots import fingerprint
 from tests.clip_fixtures import REPO, get_skeleton, synthetic_clip
 from tests.hand_assets import requires_smplx
@@ -34,7 +38,15 @@ def test_sample_id_and_seed():
 @requires_smplx
 @pytest.mark.parametrize("with_camera", [True, False])
 def test_source_round_trip(tmp_path, with_camera):
-    clip = synthetic_clip(8)
+    clip = synthetic_clip(8).replace(
+        scene=SceneTransform(
+            mirror=True,
+            rotation=np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+            scale=1.25,
+            shift=np.array([0.1, -0.2, 0.3]),
+            pivot=np.array([0.0, 0.4, -0.1]),
+        )
+    )
     if with_camera:
         cam = clip.camera
         clip = clip.replace(
@@ -47,6 +59,7 @@ def test_source_round_trip(tmp_path, with_camera):
     digest = save_source(clip, path)
     loaded = load_source(path)
     assert digest == fingerprint(clip) == fingerprint(loaded)
+    assert loaded.scene.mirror and loaded.scene.scale == 1.25
     assert (loaded.camera is None) == (not with_camera)
     assert loaded.blendshape_names == clip.blendshape_names
 
@@ -87,6 +100,21 @@ def test_generate_run_writes_manifest(tmp_path):
         assert rec.profile["sha256"] and rec.source["clip_sha256"] == fingerprint(clip)
         assert set(enabled) <= set(rec.sampled)
         assert len(rec.pivot) == 3
+        # sampled is the pre-apply draw: no apply diagnostics, and only entries that drew
+        assert set(rec.sampled) <= set(rec.draws)
+        diag = [n for n, d in rec.draws.items() if "wrist_moved_mm_max" in d]
+        assert diag
+        for name in diag:
+            assert "wrist_moved_mm_max" not in rec.sampled[name]
+        with np.load(tmp_path / "samples" / f"{rec.sample_id}.npz") as npz:
+            assert "vertices" not in npz.files
+        # hooks change nothing: same draws and outputs as a plain chain with this seed
+        plain = AugmentationChain(dataclasses.replace(profile, seed=rec.seed), get_skeleton())
+        ref = plain.run(clip)
+        assert rec.draws == to_jsonable(ref.draws)
+        ref_out = dataclasses.replace(ref.outputs, vertices=None)
+        loaded = load_sample(tmp_path / "samples" / f"{rec.sample_id}.npz")
+        assert fingerprint(loaded) == fingerprint(ref_out)
     assert (tmp_path / "sources" / "synthetic.npz").exists()
 
 
