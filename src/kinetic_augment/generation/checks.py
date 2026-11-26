@@ -16,7 +16,7 @@ import yaml
 from scipy.spatial.transform import Rotation
 
 from kinetic_augment.generation.angles import relative_angle, swing_twist
-from kinetic_augment.generation.fitting import FrameFit
+from kinetic_augment.generation.fitting import BODY_FITTED_MP, FrameFit
 
 AXES = ("twist", "swing_u", "swing_v")
 
@@ -40,6 +40,14 @@ class Limits:
     residual_hand_mm: float
     axes: np.ndarray  # (55, 3)
     meta: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # Normalise to the form a YAML round trip produces, so in-memory == loaded.
+        self.angle = {
+            int(j): {a: (float(r[0]), float(r[1])) for a, r in d.items()}
+            for j, d in self.angle.items()
+        }
+        self.meta = _plain(self.meta)
 
     def __eq__(self, other) -> bool:
         if not isinstance(other, Limits):
@@ -136,7 +144,7 @@ def check_frame(
     out: List[Violation] = []
 
     if fit.body_ok:
-        for i, mp in enumerate((11, 12, 13, 14, 15, 16)):
+        for i, mp in enumerate(BODY_FITTED_MP):
             r = fit.body_residual[i]
             if r > limits.residual_body_m:
                 out.append(

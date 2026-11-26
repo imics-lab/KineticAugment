@@ -152,3 +152,51 @@ def test_limits_yaml_round_trip(tmp_path):
     assert np.array_equal(back.axes, lim.axes)
     assert back.meta == {"seed": 0, "held_out_signers": ["a", "b"], "fp_rate": 0.005}
     assert back == load_limits(path)
+
+
+def test_accel_gated_on_oldest_history_frame():
+    lim = _limits()
+    big = {j: 0.9 * _perp(lim.axes[j]) for j in range(25, 40)}
+    big[18] = 0.9 * lim.axes[18]
+    cur = _fit(big)
+    old_bad = _fit(hand_ok=(False, True), body_ok=False)
+    out = check_frame(cur, [old_bad, _fit()], 1 / 30, lim)
+    assert not [v for v in out if v.kind == "accel" and v.part in ("left", "body")]
+    # control: with a fully ok oldest frame the accel is reported
+    out = check_frame(cur, [_fit(), _fit()], 1 / 30, lim)
+    assert [v for v in out if v.kind == "accel" and v.part == "left"]
+    assert [v for v in out if v.kind == "accel" and v.part == "body"]
+
+
+def test_wrists_need_body_and_hand():
+    lim = _limits()
+    f = _fit({20: 1.3 * _perp(lim.axes[20])}, body_ok=False)
+    assert check_frame(f, [], 1 / 30, lim) == []
+    f = _fit({20: 1.3 * _perp(lim.axes[20])})
+    assert [v.joint for v in check_frame(f, [], 1 / 30, lim)] == [20]
+
+
+def test_limits_normalised_so_round_trip_is_equal(tmp_path):
+    lim = _limits()
+    lim.angle = {18: {"twist": [-1.0, 1.0]}, 30: {"bend": [0.0, 1.0]}}
+    lim.speed = {18: 10.0}
+    lim.accel = {18: 500.0}
+    lim.meta = {"pair": (1, 2), "items": [1.5, (3, 4)]}
+    lim.__post_init__()
+    path = tmp_path / "limits.yaml"
+    save_limits(lim, path)
+    back = load_limits(path)
+    assert back == lim
+    assert lim.angle[18]["twist"] == (-1.0, 1.0)
+    assert lim.meta == {"pair": [1, 2], "items": [1.5, [3, 4]]}
+    # constructing directly with list ranges also normalises
+    direct = Limits(
+        angle={18: {"twist": [-1, 1]}},
+        speed={},
+        accel={},
+        residual_body_m=0.02,
+        residual_hand_mm=8.0,
+        axes=lim.axes,
+        meta={"t": (1, 2)},
+    )
+    assert direct.angle[18]["twist"] == (-1.0, 1.0) and direct.meta == {"t": [1, 2]}
