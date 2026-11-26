@@ -53,7 +53,10 @@ regions:
         sigma_deg: 3.75  # proven: none — no published range; estimate 3° widened 25%
         truncate_deg: 7.5  # proven: none — no published range; estimate 6° widened 25%
         finger_coupling: 0.5  # proven: none — correlation between neighbouring fingers; designer's choice
-        dip_ratio: 0.667  # setting: DIP flexion follows the PIP by this ratio
+        dip_ratio: 0.75  # setting: DIP flexion follows the PIP by this ratio (index, middle, ring)
+        dip_ratio_pinky: 0.57  # setting: the pinky DIP follows its PIP by this ratio
+        max_redraws: 5  # setting: weaker redraws (halved each time) before the clip is left unchanged
+        feature_margin_deg: 5.0  # setting: how far a finger must stay from a handshape boundary
     handshape_jitter:
       enabled: false  # setting: on/off switch for this augmentation
       probability: 1.0  # setting: chance the augmentation runs on a clip

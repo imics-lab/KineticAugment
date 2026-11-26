@@ -4,7 +4,9 @@ Week-4 finger augmentations on the SMPL-X hand joints.
 `FingerCoupledNoise` draws one flexion offset per finger MCP and PIP for the clip (constant over
 time). Index, middle, ring and pinky are coupled to their neighbour in that order
 (`x_f = c * x_(f-1) + sqrt(1 - c^2) * z_f`); the thumb is independent. The DIP follows the PIP at
-`dip_ratio`. `HandshapeJitter` follows the finger anatomy: index to pinky get one total flexion (smaller for
+`dip_ratio` (`dip_ratio_pinky` for the pinky); a draw is accepted only when `handshape_preserved`
+holds on every valid hand, else redrawn at `0.5**k` strength (same fallback as HandshapeJitter).
+`HandshapeJitter` follows the finger anatomy: index to pinky get one total flexion (smaller for
 the selected fingers, see `handshape.selected_fingers`, larger for the others) split between MCP
 and PIP, a DIP that follows the PIP at a per-finger ratio plus a small residual, and MCP abduction;
 twist and PIP/DIP abduction stay 0 (hinge joints). Each finger's flexion cap shrinks to stay
@@ -60,6 +62,18 @@ def _zeros() -> np.ndarray:
     return np.zeros((15, 3))
 
 
+def _hand_state(clip: ClipData, side: str, ctx: Any):
+    """(frame mask, features) of one hand over its valid, finite frames, or None."""
+    start = HAND_START[side]
+    i = SIDES.index(side)
+    finite = np.isfinite(clip.rotations[:, start : start + 15]).all(axis=(1, 2))
+    frames = np.asarray(clip.hand_valid)[:, i].astype(bool) & finite
+    if not frames.any():
+        return None
+    feats = handshape_features(clip.rotations[frames], clip.rest_joints, ctx.parents, side)
+    return frames, feats
+
+
 @AugmentationRegistry.register("fingers.joint_coupled_noise")
 class FingerCoupledNoise(ClipAugmentation):
     """Coupled flexion noise on every finger's MCP and PIP, DIP following the PIP."""
@@ -70,18 +84,29 @@ class FingerCoupledNoise(ClipAugmentation):
         "sigma_deg": 3.75,
         "truncate_deg": 7.5,
         "finger_coupling": 0.5,
-        "dip_ratio": 0.667,
+        "dip_ratio": 0.75,
+        "dip_ratio_pinky": 0.57,
+        "max_redraws": 5,
+        "feature_margin_deg": 5.0,
     }
 
     def __init__(self, ranges: Optional[Dict[str, Any]] = None, probability: float = 1.0):
         super().__init__(ranges=ranges, probability=probability)
-        _check_non_negative(self.ranges, "sigma_deg", "truncate_deg", "dip_ratio")
+        _check_non_negative(
+            self.ranges,
+            "sigma_deg",
+            "truncate_deg",
+            "dip_ratio",
+            "dip_ratio_pinky",
+            "max_redraws",
+            "feature_margin_deg",
+        )
         if not 0.0 <= float(self.ranges["finger_coupling"]) <= 1.0:
             raise ValueError("finger_coupling must be in [0, 1]")
 
-    def _chain(self, rng: np.random.Generator) -> np.ndarray:
+    def _chain(self, rng: np.random.Generator, scale: float = 1.0) -> np.ndarray:
         """One joint level's offsets for the five fingers (FINGERS order), before truncation."""
-        sigma, c = float(self.ranges["sigma_deg"]), float(self.ranges["finger_coupling"])
+        sigma, c = float(self.ranges["sigma_deg"]) * scale, float(self.ranges["finger_coupling"])
         z = rng.normal(0.0, sigma, size=5)
         x = z.copy()
         for prev, f in zip((None,) + _NEIGHBOUR_CHAIN[:-1], _NEIGHBOUR_CHAIN):
@@ -89,23 +114,55 @@ class FingerCoupledNoise(ClipAugmentation):
                 x[f] = c * x[prev] + np.sqrt(1.0 - c**2) * z[f]
         return x
 
-    def sample(self, rng: np.random.Generator, clip: ClipData, ctx: Any) -> Dict[str, Any]:
-        limit = float(self.ranges["truncate_deg"])
-        mcp = np.clip(self._chain(rng), -limit, limit)
-        pip = np.clip(self._chain(rng), -limit, limit)
-        return {
-            "mcp_deg": [float(v) for v in mcp],
-            "pip_deg": [float(v) for v in pip],
-            "dip_ratio": float(self.ranges["dip_ratio"]),
-        }
-
-    def apply(self, target: ClipData, draw: Dict[str, Any], ctx: ChainContext) -> ClipData:
+    def _offsets(self, mcp, pip, ratio: float, ratio_pinky: float) -> np.ndarray:
         offsets = _zeros()
-        ratio = float(draw.get("dip_ratio", self.ranges["dip_ratio"]))
         for f, name in enumerate(FINGERS):
             s0, s1, s2 = FINGER_SLOTS[name]
-            mcp, pip = float(draw["mcp_deg"][f]), float(draw["pip_deg"][f])
-            offsets[s0, 0], offsets[s1, 0], offsets[s2, 0] = mcp, pip, ratio * pip
+            r = ratio_pinky if name == "pinky" else ratio
+            offsets[s0, 0], offsets[s1, 0], offsets[s2, 0] = mcp[f], pip[f], r * pip[f]
+        return offsets
+
+    def sample(self, rng: np.random.Generator, clip: ClipData, ctx: Any) -> Dict[str, Any]:
+        r = self.ranges
+        draw = self.identity_draw()
+        state = {}
+        for side in _valid_hands(clip):
+            hand = _hand_state(clip, side, ctx)
+            if hand is not None:
+                state[side] = hand
+        if not state:
+            return draw
+        margin = float(r["feature_margin_deg"])
+        ratio, ratio_pinky = float(r["dip_ratio"]), float(r["dip_ratio_pinky"])
+        max_redraws = int(r["max_redraws"])
+        for attempt in range(max_redraws + 1):
+            scale = 0.5**attempt
+            limit = float(r["truncate_deg"]) * scale
+            mcp = np.clip(self._chain(rng, scale), -limit, limit)
+            pip = np.clip(self._chain(rng, scale), -limit, limit)
+            offsets = self._offsets(mcp, pip, ratio, ratio_pinky)
+            ok = True
+            for side, (frames, before) in state.items():
+                moved = apply_finger_offsets(clip.rotations, clip.rest_joints, side, offsets)
+                after = handshape_features(moved[frames], clip.rest_joints, ctx.parents, side)
+                if not handshape_preserved(before, after, margin):
+                    ok = False
+                    break
+            if ok:
+                draw["mcp_deg"] = [float(v) for v in mcp]
+                draw["pip_deg"] = [float(v) for v in pip]
+                draw["redraws"] = attempt
+                draw["scale"] = scale
+                return draw
+        draw["fallback"] = "no_valid_redraw"
+        draw["redraws"] = max_redraws
+        draw["scale"] = 0.5**max_redraws
+        return draw
+
+    def apply(self, target: ClipData, draw: Dict[str, Any], ctx: ChainContext) -> ClipData:
+        ratio = float(draw.get("dip_ratio", self.ranges["dip_ratio"]))
+        ratio_pinky = float(draw.get("dip_ratio_pinky", self.ranges["dip_ratio_pinky"]))
+        offsets = self._offsets(draw["mcp_deg"], draw["pip_deg"], ratio, ratio_pinky)
         rotations = np.array(target.rotations, dtype=np.float64, copy=True)
         for side in _valid_hands(target):
             rotations = apply_finger_offsets(rotations, target.rest_joints, side, offsets)
@@ -116,6 +173,9 @@ class FingerCoupledNoise(ClipAugmentation):
             "mcp_deg": [0.0] * 5,
             "pip_deg": [0.0] * 5,
             "dip_ratio": float(self.ranges["dip_ratio"]),
+            "dip_ratio_pinky": float(self.ranges["dip_ratio_pinky"]),
+            "redraws": 0,
+            "scale": 1.0,
         }
 
 
@@ -213,15 +273,7 @@ class HandshapeJitter(ClipAugmentation):
         return out
 
     def _hand_state(self, clip: ClipData, side: str, ctx: Any):
-        """(frame mask, features) of one hand over its valid, finite frames, or None."""
-        start = HAND_START[side]
-        i = SIDES.index(side)
-        finite = np.isfinite(clip.rotations[:, start : start + 15]).all(axis=(1, 2))
-        frames = np.asarray(clip.hand_valid)[:, i].astype(bool) & finite
-        if not frames.any():
-            return None
-        feats = handshape_features(clip.rotations[frames], clip.rest_joints, ctx.parents, side)
-        return frames, feats
+        return _hand_state(clip, side, ctx)
 
     @staticmethod
     def _move(rotations, rest_joints, side, offsets, drift=None, split=None, frames=None):

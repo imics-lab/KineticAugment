@@ -155,8 +155,9 @@ def test_finger_noise_dip_follows_pip():
             s0, s1, s2 = FINGER_SLOTS[name]
             pip = out.rotations[0, HAND_START[side] + s1]
             dip = out.rotations[0, HAND_START[side] + s2]
-            assert np.linalg.norm(dip) == pytest.approx(0.667 * np.linalg.norm(pip), abs=1e-9)
-            assert np.dot(dip, axes[s2]) == pytest.approx(0.667 * np.dot(pip, axes[s1]), abs=1e-6)
+            ratio = 0.57 if name == "pinky" else 0.75
+            assert np.linalg.norm(dip) == pytest.approx(ratio * np.linalg.norm(pip), abs=1e-9)
+            assert np.dot(dip, axes[s2]) == pytest.approx(ratio * np.dot(pip, axes[s1]), abs=1e-6)
 
 
 def test_finger_noise_same_offsets_on_both_hands():
@@ -200,6 +201,62 @@ def test_finger_noise_skips_nan_frames_and_missing_hand():
     assert np.isnan(out.rotations[1]).all()
     assert np.array_equal(out.rotations[:, 40:55], clip.rotations[:, 40:55], equal_nan=True)
     assert not np.array_equal(out.rotations[0, 25:40], clip.rotations[0, 25:40])
+
+
+def _near_threshold_clip(skeleton, frames=3, offset=2.0):
+    """Index finger posed `offset` degrees short of the flexed threshold on both hands."""
+    base = zero_clip(frames=frames)
+
+    def posed(angle):
+        rot = base.rotations.copy()
+        for side, start in (("left", 25), ("right", 40)):
+            axes = flexion_axes(skeleton.rest_joints, side)
+            for slot in (0, 3, 6, 9):
+                rot[:, start + slot] = np.radians(angle) * axes[slot]
+        return rot
+
+    angle = brentq(lambda a: features(posed(a), "left").bend_deg[0, 1] - FLEXED_MIN_DEG, 20, 170)
+    return base.replace(rotations=posed(angle - offset))
+
+
+def test_finger_noise_accepted_draws_preserve_handshape():
+    clip = _near_threshold_clip(get_skeleton())
+    aug = FingerCoupledNoise()
+    redrawn = 0
+    for seed in range(30):
+        draw = sample(aug, clip, seed)
+        json.dumps(draw)
+        redrawn += draw["redraws"] > 0
+        out = aug.apply(clip, dict(draw), make_ctx())
+        for side in ("left", "right"):
+            assert handshape_preserved(features(clip, side), features(out, side), 5.0)
+    assert redrawn > 0
+
+
+def test_finger_noise_fallback():
+    clip = _near_threshold_clip(get_skeleton(), offset=0.5)
+    aug = FingerCoupledNoise(ranges={"max_redraws": 0, "feature_margin_deg": 20.0})
+    draw = sample(aug, clip, 0)
+    assert draw["fallback"] == "no_valid_redraw"
+    assert draw["mcp_deg"] == [0.0] * 5 and draw["pip_deg"] == [0.0] * 5
+    out = aug.apply(clip, draw, make_ctx())
+    assert np.array_equal(out.rotations, clip.rotations, equal_nan=True)
+
+
+def test_finger_noise_old_draw_without_pinky_ratio():
+    clip = zero_clip(frames=2)
+    aug = FingerCoupledNoise()
+    draw = sample(aug, clip, 3)
+    old = {k: v for k, v in draw.items() if k != "dip_ratio_pinky"}
+    a, b = aug.apply(clip, old, make_ctx()), aug.apply(clip, draw, make_ctx())
+    assert np.array_equal(a.rotations, b.rotations)
+
+
+def test_finger_noise_rejects_bad_ranges():
+    with pytest.raises(ValueError, match="dip_ratio_pinky"):
+        FingerCoupledNoise({"dip_ratio_pinky": -0.1})
+    with pytest.raises(ValueError, match="max_redraws"):
+        FingerCoupledNoise({"max_redraws": -1})
 
 
 def test_handshape_jitter_identity_exact():

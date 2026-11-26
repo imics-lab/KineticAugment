@@ -312,6 +312,43 @@ fingers.joint_coupled_noise:
     step: 0.01
     share: false
     active: true
+  - key: dip_ratio_pinky
+    kind: scalar
+    plain: How much the pinky's fingertip joint follows its middle joint's change.
+    technical: pinky DIP-to-PIP ratio (dip_ratio_pinky)
+    unit: ''
+    proven: null
+    limits:
+    - 0
+    - 1
+    step: 0.01
+    share: false
+    active: true
+  - key: max_redraws
+    kind: scalar
+    plain: How many times a draw that would change the handshape is retried at half strength before leaving the clip alone.
+    technical: max redraws (max_redraws)
+    unit: tries
+    proven: null
+    limits:
+    - 0
+    - 10
+    step: 1
+    share: false
+    integer: true
+    active: true
+  - key: feature_margin_deg
+    kind: scalar
+    plain: How far a finger must stay from the angle at which its handshape would count as a different shape.
+    technical: feature margin (feature_margin_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 10
+    step: 0.5
+    share: false
+    active: true
 fingers.handshape_jitter:
   title: Handshape-safe finger jitter
   does: 'Bends the finger joints the way real fingers move (knuckle and middle joint together, the fingertip
