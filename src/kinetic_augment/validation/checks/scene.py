@@ -61,38 +61,59 @@ def _pool(before, after, space: str, parts=PARTS):
     return np.concatenate(bs, axis=1), np.concatenate(as_, axis=1), np.concatenate(vs, axis=1)
 
 
-def _pair_distances(points: np.ndarray) -> np.ndarray:
-    return np.linalg.norm(points[:, None, :] - points[None, :, :], axis=-1)
+def _similarity_fit(b: np.ndarray, a: np.ndarray, reflect: bool):
+    """Orthogonal Procrustes: the scale s, orthogonal Q and shift t minimising |a - (s Q b + t)|.
+
+    One SVD per frame, so O(N). `reflect=False` keeps Q a proper rotation. Returns (s, Q, t).
+    """
+    mb, ma = b.mean(axis=0), a.mean(axis=0)
+    bc, ac = b - mb, a - ma
+    u, sing, vt = np.linalg.svd(ac.T @ bc)
+    flip = np.ones(len(sing))
+    if not reflect and np.linalg.det(u) * np.linalg.det(vt) < 0:
+        flip[-1] = -1.0
+    q = (u * flip) @ vt
+    denom = float((bc**2).sum())
+    s = float((sing * flip).sum() / denom) if denom > 0 else 1.0
+    return s, q, ma - s * (q @ mb)
 
 
-def _distance_ratio_check(name, before, after, space, factor, dims) -> CheckResult:
-    """Every same-frame pairwise distance after equals `factor` x before, within 1e-6."""
+def _distance_ratio_check(
+    name, before, after, space, factor, dims, reflect: bool = False
+) -> CheckResult:
+    """Each frame's valid points after are `factor` x a rigid motion of those before, within 1e-6.
+
+    Fitted per frame with an orthogonal Procrustes (similarity) fit rather than all pairwise
+    distances: the fit must reproduce every point (residual) and its scale must equal `factor`.
+    A proper rotation is required unless `reflect`.
+    """
     pb, pa, valid = _pool(before, after, space)
     if pb is None:
         return _not_evaluated(name, "no camera" if space == "image" else "no points")
-    worst, pairs, bad_frames = 0.0, 0, []
+    worst, points, bad_frames = 0.0, 0, []
     for t in range(len(pb)):
         keep = valid[t]
         if keep.sum() < 2:
             continue
-        db = _pair_distances(pb[t, keep][:, :dims])
-        da = _pair_distances(pa[t, keep][:, :dims])
-        gap = float(np.abs(da - factor * db).max())
-        pairs += int(keep.sum()) * (int(keep.sum()) - 1) // 2
-        worst = max(worst, gap)
-        if gap > EXACT_TOL:
+        b, a = pb[t, keep][:, :dims], pa[t, keep][:, :dims]
+        s, q, shift = _similarity_fit(b, a, reflect)
+        residual = float(np.abs(a - (s * (b @ q.T) + shift)).max())
+        gap = max(residual, abs(s - factor) * float(np.abs(b - b.mean(axis=0)).max()))
+        points += int(keep.sum())
+        worst = max(worst, gap) if not np.isnan(gap) else float("inf")
+        if not (gap <= EXACT_TOL):
             bad_frames.append(t)
-    if pairs == 0:
+    if points == 0:
         return _not_evaluated(name, "no frame has two valid points on both sides")
     status = Status.FAIL if bad_frames else Status.PASS
     reason = (
-        f"{len(bad_frames)} frames with a distance off by more than {EXACT_TOL:g} from "
-        f"{factor:.6g} x before"
+        f"{len(bad_frames)} frames not a rigid motion scaled by {factor:.6g} to within "
+        f"{EXACT_TOL:g}"
         if bad_frames
         else None
     )
     return CheckResult(
-        name, status, worst, "m" if space == "world" else "", EXACT_TOL, None, pairs, reason,
+        name, status, worst, "m" if space == "world" else "", EXACT_TOL, None, points, reason,
         bad_frames,
     )  # fmt: skip
 
