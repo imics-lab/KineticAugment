@@ -451,17 +451,26 @@ def _blink_apply(aug, clip, blinks):
     return aug.apply(clip, {"blinks": blinks}, None)
 
 
-def test_blink_midpoint_closes_upper_lid_onto_lower_lid():
+def test_blink_midpoint_closes_upper_lid_onto_lower_lid_curve():
     aug = BlinkInsertion()
     clip = _clip(frames=40)
     geo = face_geometry(clip.face_local, clip.face_valid)
     out = _blink_apply(aug, clip, [[10, 7]])  # odd length: t = 3 is the exact midpoint
     for s in range(2):
-        up, lo = geo.upper_lid[s], geo.lower_lid[s]
-        gap = (out.face_local[13, up].mean(0) - out.face_local[13, lo].mean(0)) @ geo.y
-        assert abs(gap) < 2e-4
-        start_gap = (clip.face_local[13, up].mean(0) - clip.face_local[13, lo].mean(0)) @ geo.y
-        assert start_gap > 1e-3
+        lo = geo.lower_lid[s]
+        up = [p for p in geo.upper_lid[s] if p not in set(RIGID)]
+        assert len(up) > 0
+
+        def curve(frame_pts, pts):
+            lx, ly = frame_pts[lo] @ geo.x, frame_pts[lo] @ geo.y
+            o = np.argsort(lx)
+            return pts @ geo.y - np.interp(pts @ geo.x, lx[o], ly[o])
+
+        before = curve(clip.face_local[13], clip.face_local[13][up])
+        after = curve(out.face_local[13], out.face_local[13][up])
+        assert before.max() > 1e-3
+        assert np.all(np.abs(after) < 2e-4)
+        assert np.all(after > -1e-9)
         assert np.allclose(out.face_local[13, lo], clip.face_local[13, lo])
     assert out.blendshapes[13, NAMES.index("eyeBlinkLeft")] == pytest.approx(1.0)
     assert out.blendshapes[13, NAMES.index("eyeBlinkRight")] == pytest.approx(1.0)

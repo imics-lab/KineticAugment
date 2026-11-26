@@ -442,15 +442,14 @@ class BlinkInsertion(ClipAugmentation):
         if not blinks:
             return target
         geo = face_geometry(target.face_local, valid)
-        fields = []
+        fields, lids = [], []
         for s in range(2):
             f = geo.field(geo.upper_lid[s], _LID_RADIUS_M)
             f[geo.lower_lid[s]] = 0.0  # the lower lid stays put
             f = f * (geo.side == s)
-            share = float(f[geo.upper_lid[s]].mean()) if len(geo.upper_lid[s]) else 0.0
-            # rigid points (the eye corners) stay put, so the rest of the upper lid moves
-            # 1 / share times as far: its centroid then closes exactly onto the lower lid's
-            fields.append(f / share if share > 0 else f)
+            fields.append(f)
+            lids.append(geo.upper_lid[s][f[geo.upper_lid[s]] > 0])  # non-rigid upper-lid points
+        near = [np.flatnonzero((f > 0) & (f < 1)) for f in fields]  # skin the lid field reaches
         face = np.array(target.face_local, dtype=np.float64, copy=True)
         scores = np.array(target.blendshapes, dtype=np.float64, copy=True)
         names = list(target.blendshape_names)
@@ -466,13 +465,21 @@ class BlinkInsertion(ClipAugmentation):
                     continue
                 c = float(closure[k])
                 for s in range(2):
-                    up, lo = geo.upper_lid[s], geo.lower_lid[s]
+                    up, lo = lids[s], geo.lower_lid[s]
                     if not len(up) or not len(lo):
                         continue
-                    aperture = float(
-                        (face[fr, up].mean(axis=0) - face[fr, lo].mean(axis=0)) @ geo.y
+                    # lower-lid curve: its y at each x, from this eye's lower-lid points
+                    lx, ly = face[fr, lo] @ geo.x, face[fr, lo] @ geo.y
+                    order = np.argsort(lx)
+                    pu = face[fr, up]
+                    height = np.maximum(
+                        pu @ geo.y - np.interp(pu @ geo.x, lx[order], ly[order]), 0.0
                     )
-                    face[fr] += -c * max(aperture, 0.0) * fields[s][:, None] * geo.y[None, :]
+                    if len(near[s]):
+                        face[fr, near[s]] += (
+                            -c * fields[s][near[s], None] * height.max() * geo.y[None, :]
+                        )
+                    face[fr, up] += -c * height[:, None] * geo.y[None, :]
                 for j in cols:
                     scores[fr, j] = max(scores[fr, j], c)
         return target.replace(face_local=face, blendshapes=scores)
