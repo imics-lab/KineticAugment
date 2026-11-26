@@ -287,3 +287,51 @@ def test_frame_drop_interpolate_bad_translation():
     transl[_filled(snapshot)] += 0.01
     bad = dataclasses.replace(snapshot, after=snapshot.after.replace(transl=transl))
     assert _own(bad, ctx)["fill_between"].status == Status.FAIL
+
+
+def _warp_snapshot():
+    return make_snapshot(
+        "temporal.time_warp", ranges_overrides=_modes(varied=1), draw_overrides=VARIED
+    )
+
+
+@requires_smplx
+def test_time_warp_unfitted_clip_not_evaluated():
+    """Rotations non-finite in every source frame: nothing to compare, so not a PASS."""
+    snapshot, ctx = _warp_snapshot()
+    before = snapshot.before.replace(
+        rotations=np.full_like(snapshot.before.rotations, np.nan),
+        transl=np.full_like(snapshot.before.transl, np.nan),
+    )
+    after = snapshot.after.replace(
+        rotations=np.full_like(snapshot.after.rotations, np.nan),
+        transl=np.full_like(snapshot.after.transl, np.nan),
+    )
+    result = _own(dataclasses.replace(snapshot, before=before, after=after), ctx)["mapping"]
+    assert result.status == Status.NOT_EVALUATED, result
+
+
+@requires_smplx
+def test_time_warp_nan_translation_fails():
+    snapshot, ctx = _warp_snapshot()
+    transl = snapshot.after.transl.copy()
+    transl[1:-1] = np.nan
+    bad = dataclasses.replace(snapshot, after=snapshot.after.replace(transl=transl))
+    assert _own(bad, ctx)["mapping"].status == Status.FAIL
+
+
+@requires_smplx
+def test_time_warp_invented_value_fails():
+    snapshot, ctx = _warp_snapshot()
+    rotations = snapshot.before.rotations.copy()
+    rotations[:, 20] = np.nan  # joint 20 is missing in every source frame
+    before = snapshot.before.replace(rotations=rotations)
+    after_rot = snapshot.after.rotations.copy()
+    after_rot[:, 20] = np.nan
+    good = dataclasses.replace(
+        snapshot, before=before, after=snapshot.after.replace(rotations=after_rot)
+    )
+    assert _own(good, ctx)["mapping"].status == Status.PASS
+    after_rot[1:-1, 20] = 0.3  # a finite value from nothing
+    bad = dataclasses.replace(good, after=snapshot.after.replace(rotations=after_rot))
+    assert _own(bad, ctx)["mapping"].status == Status.FAIL

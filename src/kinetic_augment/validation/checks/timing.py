@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 
-from ..results import CheckResult, Status
+from ..results import CheckResult, Status, worst
 from ..snapshots import PARTS, CheckContext, StepSnapshot, part_points
 from . import register
 from .universal import EXACT_TOL, _not_evaluated, outputs_pair
@@ -188,8 +188,12 @@ def _rotation_result(name, before, after, after_index, a_index, b_index, weight,
     Each listed `after` frame has every joint's local rotation at the shortest-arc slerp of the
     two source frames' rotations at weight `w`, and `transl` at their linear interpolation.
 
-    `before` / `after` are the `ClipData`s around the step. A joint finite in only one source
-    frame takes that frame's value; non-finite in both stays NaN (nothing to compare).
+    `before` / `after` are the `ClipData`s around the step. A value finite in only one source
+    frame is taken from it; non-finite in both sources, the output must be non-finite too (a
+    finite one is an invented value). A frame with nothing finite in either source cannot be
+    compared: it is left out of the denominator and counted in the reason; with no comparable
+    frame at all the result is NOT EVALUATED. The value is the largest rotation error in radians
+    (translation errors, in metres, go in the reason).
     """
     if not hasattr(before, "rotations") or not hasattr(after, "rotations"):
         return _not_evaluated(name, "no clip rotations")
@@ -204,30 +208,50 @@ def _rotation_result(name, before, after, after_index, a_index, b_index, weight,
     known = fa | fb
     got_ok = np.isfinite(after.rotations[ai]).all(axis=-1)
     missing = known & ~got_ok
+    invented = ~known & got_ok
     err = _angle_between(_quat(np.where(got_ok[..., None], after.rotations[ai], 0.0)), expected)
     err = np.where(known & got_ok, err, 0.0)
     ta, tb = before.transl[a], before.transl[b]
-    t_expect = (1.0 - w)[:, None] * ta + w[:, None] * tb
-    t_ok = np.isfinite(ta).all(axis=-1) & np.isfinite(tb).all(axis=-1)
-    t_err = np.where(t_ok, np.abs(after.transl[ai] - t_expect).max(axis=-1), 0.0)
-    bad = (err > ROTATION_TOL).any(axis=1) | (t_err > ROTATION_TOL) | missing.any(axis=1)
-    if not (known.any() or t_ok.any()):
-        return _not_evaluated(name, "no finite rotations to compare")
+    ka, kb = np.isfinite(ta).all(axis=-1), np.isfinite(tb).all(axis=-1)
+    t_expect = np.where(
+        (ka & kb)[:, None],
+        (1.0 - w)[:, None] * np.where(ka[:, None], ta, 0.0)
+        + w[:, None] * np.where(kb[:, None], tb, 0.0),
+        np.where(ka[:, None], ta, tb),
+    )
+    t_known = ka | kb
+    t_got = np.isfinite(after.transl[ai]).all(axis=-1)
+    t_missing = t_known & ~t_got
+    t_invented = ~t_known & t_got
+    t_err = np.where(t_known & t_got, np.abs(after.transl[ai] - t_expect).max(axis=-1), 0.0)
+    comparable = known.any(axis=1) | t_known
+    if not comparable.any():
+        return _not_evaluated(name, f"no {what} with finite source rotations or translation")
+    bad_rot = (err > ROTATION_TOL).any(axis=1)
+    bad_t = t_err > ROTATION_TOL
+    bad = bad_rot | bad_t | missing.any(axis=1) | t_missing | invented.any(axis=1) | t_invented
     frames = [int(ai[i]) for i in np.nonzero(bad)[0]]
-    worst = float(max(err.max() if err.size else 0.0, t_err.max() if t_err.size else 0.0))
+    notes = []
+    if missing.any() or t_missing.any():
+        notes.append("output missing where the sources are finite")
+    if invented.any() or t_invented.any():
+        notes.append("value invented where both sources are non-finite")
+    if bad_rot.any():
+        notes.append(f"rotation off the slerp by up to {err.max():.3g} rad")
+    if bad_t.any():
+        notes.append(f"translation off the interpolation by up to {t_err.max():.3g} m")
+    skipped = int((~comparable).sum())
+    if skipped:
+        notes.append(f"{skipped} {what} not compared (nothing finite in the source frames)")
     return CheckResult(
         name,
         Status.FAIL if frames else Status.PASS,
-        worst,
+        float(err.max()) if err.size else 0.0,
         "rad",
         ROTATION_TOL,
         len(frames),
-        len(ai),
-        (
-            f"{what} differ from the slerp / linear interpolation in {len(frames)} frames"
-            if frames
-            else None
-        ),
+        int(comparable.sum()),
+        f"{what}: " + "; ".join(notes) if notes else None,
         frames,
     )
 
@@ -236,28 +260,26 @@ def _mapping_results(name, snapshot, before, after, expected: np.ndarray) -> Che
     """
     Output frames agree with the expected source times: integer ones are that source frame
     (the first and last always are) and the others are the slerp of their two source frames.
+    The verdict is the worst of the parts; the value is the largest rotation error (radians).
     """
     count = len(before.times_s)
     nearest = np.rint(expected)
     is_int = np.abs(expected - nearest) <= TIME_TOL
-    problems = []
-    values = []
+    parts: List[CheckResult] = []
     if np.any(np.diff(expected) <= 0) and count > 1:
-        problems.append("expected source times are not increasing")
-    frames: List[int] = []
+        parts.append(CheckResult(name, Status.FAIL, reason="expected source times not increasing"))
     ints = np.nonzero(is_int)[0]
     if ints.size:
-        r = _content_result(
-            name, before, after, ints, np.clip(nearest[ints], 0, count - 1), "whole frames"
+        parts.append(
+            _content_result(
+                name, before, after, ints, np.clip(nearest[ints], 0, count - 1), "whole frames"
+            )
         )
-        values.append(r.value)
-        if r.status == Status.FAIL:
-            problems.append(r.reason)
-            frames += r.frames
     mid = np.nonzero(~is_int)[0]
+    rotation = None
     if mid.size:
         lo = np.clip(np.floor(expected[mid]).astype(int), 0, count - 2)
-        r = _rotation_result(
+        rotation = _rotation_result(
             name,
             snapshot.before,
             snapshot.after,
@@ -267,20 +289,20 @@ def _mapping_results(name, snapshot, before, after, expected: np.ndarray) -> Che
             expected[mid] - lo,
             "blended frames",
         )
-        values.append(r.value)
-        if r.status == Status.FAIL:
-            problems.append(r.reason)
-            frames += r.frames
+        parts.append(rotation)
+    status = worst(p.status for p in parts)
+    reasons = [p.reason for p in parts if p.reason]
+    frames = sorted({f for p in parts for f in p.frames})
     return CheckResult(
         name,
-        Status.FAIL if problems else Status.PASS,
-        max((v for v in values if v is not None), default=None),
-        "m / rad",
-        ROTATION_TOL,
-        len(set(frames)),
+        status,
+        None if rotation is None else rotation.value,
+        None if rotation is None else "rad",
+        None if rotation is None else ROTATION_TOL,
+        len(frames),
         len(expected),
-        "; ".join(problems) if problems else None,
-        sorted(set(frames)),
+        "; ".join(dict.fromkeys(reasons)) if reasons else None,
+        frames,
     )
 
 
