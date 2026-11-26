@@ -164,6 +164,43 @@ def profile_from_dict(
     return profile
 
 
+def _plain(value: Any) -> Any:
+    """Plain Python for a range value: lists for tuples and arrays, builtin numbers."""
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if hasattr(value, "tolist"):
+        return _plain(value.tolist())
+    if isinstance(value, bool) or value is None or isinstance(value, (str, int, float)):
+        return value
+    if hasattr(value, "item"):
+        return value.item()
+    return value
+
+
+def profile_to_dict(profile: Profile) -> Dict[str, Any]:
+    """
+    The mapping `profile_from_dict` parses back to an equal profile (the YAML layout).
+
+    Values are plain Python (lists, builtin numbers) so the result is JSON-safe; ranges are the
+    entry's own, as written in the profile, not merged with the code defaults.
+    """
+    regions: Dict[str, Dict[str, Any]] = {}
+    for e in profile.entries:
+        regions.setdefault(e.region, {})[e.key] = {
+            "enabled": bool(e.enabled),
+            "probability": float(e.probability),
+            "ranges": _plain(e.ranges),
+        }
+    return {
+        "profile_name": profile.name,
+        "seed": int(profile.seed),
+        "schema_version": int(profile.schema_version),
+        "regions": regions,
+    }
+
+
 def resolved_ranges(profile: Profile, name: str) -> Optional[Dict[str, Any]]:
     """The entry's ranges over the augmentation's code defaults, or None without the entry."""
     entry = profile.entry(name)

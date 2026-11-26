@@ -1,5 +1,6 @@
 """Week-4 profiles and chain: loader checks, shipped ranges, determinism and stream independence."""
 
+import json
 import re
 from pathlib import Path
 
@@ -9,7 +10,12 @@ import pytest
 from kinetic_augment.augmentations import tier1
 from kinetic_augment.augmentations.chain import ORDER, AugmentationChain
 from kinetic_augment.augmentations.outputs import build_outputs
-from kinetic_augment.augmentations.profile import load_profile, tier1_ranges
+from kinetic_augment.augmentations.profile import (
+    load_profile,
+    profile_from_dict,
+    profile_to_dict,
+    tier1_ranges,
+)
 from tests.hand_assets import requires_smplx
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
@@ -473,3 +479,17 @@ def test_bad_range_value_fails_at_load(name, key, value):
     with pytest.raises(ValueError) as err:
         profile_from_dict(data)
     assert key in str(err.value)
+
+
+@pytest.mark.parametrize("path", PATHS, ids=NAMES)
+@pytest.mark.parametrize(
+    "overrides",
+    [{}, {"enable": ["face.expression_jitter"]}, {"disable": ["temporal.time_warp"]}],
+    ids=["plain", "enable", "disable"],
+)
+def test_profile_to_dict_round_trip(path, overrides):
+    profile = load_profile(path, **overrides)
+    data = profile_to_dict(profile)
+    json.dumps(data, allow_nan=False)
+    assert profile_from_dict(json.loads(json.dumps(data))) == profile
+    assert profile_from_dict(data) == profile
