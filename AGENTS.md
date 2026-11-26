@@ -156,6 +156,7 @@ Augmentation Lab: `kinetic-lab` starts a local web page for comparing augmentati
 - [`src/kinetic_augment/evaluation/datasets/index.md`](src/kinetic_augment/evaluation/datasets/index.md)
 - [`src/kinetic_augment/evaluation/metrics/index.md`](src/kinetic_augment/evaluation/metrics/index.md)
 - [`src/kinetic_augment/evaluation/models/index.md`](src/kinetic_augment/evaluation/models/index.md)
+- [`src/kinetic_augment/generation/index.md`](src/kinetic_augment/generation/index.md)
 - [`src/kinetic_augment/lab/index.md`](src/kinetic_augment/lab/index.md)
 - [`src/kinetic_augment/lab/static/index.md`](src/kinetic_augment/lab/static/index.md)
 - [`src/kinetic_augment/lab/static/data/index.md`](src/kinetic_augment/lab/static/data/index.md)

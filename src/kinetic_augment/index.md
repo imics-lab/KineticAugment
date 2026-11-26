@@ -8,6 +8,7 @@
 | `body_model/` | MediaPipe <-> SMPL-X conversion for body, hands and face; SMPL-X wrapper |
 | `constraints/` | Constraint engine: joint limits, velocity limits, collision |
 | `evaluation/` | Metrics, datasets, classifiers and benchmark runner |
+| `generation/` | Generate-check-fix loop for pose generation (frames, signer split; checks and loop to follow) |
 | `lab/` | Augmentation Lab: the `kinetic-lab` server, pane runner, share build, saved settings and the web page (see `lab/index.md`) |
 | `pipeline/` | Registry-based `Pipeline`, config, presets, chains, PyTorch datasets |
 | `utils/` | 543-landmark layout, left/right maps, smoothing |
