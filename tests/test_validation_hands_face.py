@@ -171,8 +171,16 @@ def test_handshape_fallback_must_equal_input():
     )
     results = _check(snapshot, ctx)
     assert results["fallback_identity"].status == Status.FAIL  # the after clip was jittered
-    honest = dataclasses.replace(snapshot, after=snapshot.before)
+    honest = dataclasses.replace(
+        snapshot, after=snapshot.before, after_outputs=snapshot.before_outputs
+    )
     assert _check(honest, ctx)["fallback_identity"].status == Status.PASS
+    # rotations equal but the landmark outputs moved: still a fault
+    moved = snapshot.before_outputs.hands_world.copy()
+    moved[:, 0, 5] += 0.01
+    outputs = dataclasses.replace(snapshot.before_outputs, hands_world=moved)
+    bad = dataclasses.replace(honest, after_outputs=outputs)
+    assert _check(bad, ctx)["fallback_identity"].status == Status.FAIL
 
 
 def test_handshape_fallback_recorded_run():
@@ -307,3 +315,68 @@ def test_fingertip_length_fault():
     hands[:, 1, 8] = hands[:, 1, 7] + 1.6 * (hands[:, 1, 8] - hands[:, 1, 7])
     bad = dataclasses.replace(snapshot, after_outputs=dataclasses.replace(out, hands_world=hands))
     assert _check(bad, ctx)["fingertip_lengths"].status == Status.FAIL
+
+
+def test_derived_flexion_axes_match_handshape():
+    from kinetic_augment.augmentations.handshape import flexion_axes
+    from kinetic_augment.validation.checks import hands_face
+
+    for clip in (synthetic_clip(), real_clip()[0]):
+        for side in ("left", "right"):
+            mine = hands_face._joint_bases(clip.rest_joints, side)[:, 0]
+            theirs = flexion_axes(clip.rest_joints, side)
+            assert np.abs(mine - theirs).max() < 1e-9, side
+
+
+def test_finger_noise_dip_only_fault():
+    snapshot, ctx = make_snapshot("fingers.joint_coupled_noise")
+    rotations = _turn_joints(snapshot.after, "left", [FINGER_SLOTS["pinky"][2]], 2.0)
+    bad = dataclasses.replace(snapshot, after=snapshot.after.replace(rotations=rotations))
+    assert _check(bad, ctx)["joint_angles"].status == Status.FAIL
+
+
+def test_finger_noise_wrong_dip_ratio():
+    snapshot, ctx = make_snapshot("fingers.joint_coupled_noise")
+    bad = dataclasses.replace(snapshot, draw={**snapshot.draw, "dip_ratio": 0.3})
+    assert _check(bad, ctx)["joint_angles"].status == Status.FAIL
+
+
+def test_handshape_applied_offsets_fault():
+    snapshot, ctx = make_snapshot("fingers.handshape_jitter")
+    assert _check(snapshot, ctx)["applied_offsets"].status == Status.PASS
+    rotations = _turn_joints(snapshot.after, "right", [FINGER_SLOTS["ring"][1]], 1.0)
+    bad = dataclasses.replace(snapshot, after=snapshot.after.replace(rotations=rotations))
+    assert _check(bad, ctx)["applied_offsets"].status == Status.FAIL
+
+
+def test_handshape_applied_offsets_wrong_recorded():
+    snapshot, ctx = make_snapshot("fingers.handshape_jitter")
+    offsets = {k: np.array(v) for k, v in snapshot.draw["offsets_deg"].items()}
+    offsets["left"][2, 1] += 2.0  # twist on an index joint that was never applied
+    bad = dataclasses.replace(
+        snapshot,
+        draw={**snapshot.draw, "offsets_deg": {k: v.tolist() for k, v in offsets.items()}},
+    )
+    assert _check(bad, ctx)["applied_offsets"].status == Status.FAIL
+
+
+def test_expression_offset_count_mismatch():
+    snapshot, ctx = make_snapshot("face.expression_jitter")
+    bad = dataclasses.replace(
+        snapshot, draw={**snapshot.draw, "offsets": snapshot.draw["offsets"][:-1]}
+    )
+    results = _check(bad, ctx)
+    assert results["offsets_within_truncation"].status == Status.FAIL
+    assert results["blendshape_offsets"].status == Status.FAIL
+
+
+def test_one_nan_does_not_hide_blendshape_error():
+    snapshot, ctx = make_snapshot("face.expression_jitter")
+    j = 1 + next(
+        i for i, n in enumerate(snapshot.before.blendshape_names[1:]) if n.startswith("brow")
+    )
+    blendshapes = snapshot.after.blendshapes.copy()
+    blendshapes[2, j] += 0.05
+    blendshapes[2, 5] = np.nan
+    bad = dataclasses.replace(snapshot, after=snapshot.after.replace(blendshapes=blendshapes))
+    assert _check(bad, ctx)["blendshape_offsets"].status == Status.FAIL

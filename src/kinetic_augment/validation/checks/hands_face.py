@@ -26,12 +26,11 @@ from ...augmentations.handshape import (
     FINGERS,
     HAND_START,
     features_changed,
-    flexion_axes,
     handshape_features,
 )
 from ...body_model.face_correspondence import RIGID
 from ..results import CheckResult, Status
-from ..snapshots import CheckContext, StepSnapshot, part_points
+from ..snapshots import CheckContext, StepSnapshot, fingerprint, part_points
 from . import register
 from ._geometry import left_delta_rotvec
 from .universal import EXACT_TOL, _not_evaluated, outputs_pair
@@ -46,11 +45,14 @@ SLOT_COUNT = 15
 
 # Fingertip landmarks are skinned from the hand mesh, not placed on a joint, so a finger turn
 # changes the last segment's length a little. Measured max change of a tip segment over the
-# synthetic clip and the pilot clip 01991 (`real_clip()`), ten random corner draws per entry
-# (every offset at +-its truncation: +-7.5 deg MCP/PIP for the noise, +-15 deg on all 45 handshape
-# offsets): noise 2.0e-4 m (synthetic), 1.6e-4 m (real); handshape 2.8e-3 m (synthetic),
-# 3.0e-3 m (real). Every other segment moved by 1e-16 m. Constant = 2x the largest, rounded up.
-TIP_TOL = 0.006  # metres
+# synthetic clip and the pilot clip 01991 (`real_clip()`): per entry 60 seeded draws, the first 10
+# with every offset at +-its truncation (corners), the rest uniform inside it (+-7.5 deg MCP/PIP
+# for the noise, +-15 deg on all 45 handshape offsets, the widest limit):
+#   noise     2.01e-4 m (synthetic), 1.67e-4 m (real)  -> 2x largest, rounded up: 5e-4 m
+#   handshape 2.80e-3 m (synthetic), 3.08e-3 m (real)  -> 2x largest, rounded up: 6.2e-3 m
+# Every other segment moved by 1e-16 m.
+NOISE_TIP_TOL = 5e-4  # metres
+JITTER_TIP_TOL = 6.2e-3  # metres
 
 # MediaPipe hand landmarks: 0 wrist; thumb 1-4, index 5-8, middle 9-12, ring 13-16, pinky 17-20.
 _TIPS = (4, 8, 12, 16, 20)
@@ -60,9 +62,7 @@ _HAND_SEGMENTS = tuple(
 )
 
 
-def _verdict(
-    name: str, err: np.ndarray, tol: float, units: str, reason_unit: Optional[str] = None
-) -> CheckResult:
+def _verdict(name: str, err: np.ndarray, tol: float, units: str) -> CheckResult:
     """PASS when the largest finite error is within `tol`; NOT EVALUATED when none is finite."""
     err = np.asarray(err, dtype=np.float64)
     finite = np.isfinite(err)
@@ -81,17 +81,23 @@ def _verdict(
 # --------------------------------------------------------------------------- fingers
 
 
+def _row_max(values: np.ndarray) -> np.ndarray:
+    """Per-row max of the finite entries; NaN for a row with none (one NaN hides nothing)."""
+    finite = np.isfinite(values)
+    return np.where(finite.any(axis=1), np.where(finite, values, -np.inf).max(axis=1), np.nan)
+
+
 def _hands_in_clip(clip) -> List[str]:
     """Sides valid in at least one frame (the hands the entries turn)."""
     valid = np.asarray(clip.hand_valid, dtype=bool)
     return [s for s in SIDES if valid[:, _HAND_INDEX[s]].any()]
 
 
-def _hand_bone_lengths(snapshot: StepSnapshot) -> List[CheckResult]:
-    """Joint-to-joint segments stay exact; the skinned tip segments within `TIP_TOL`."""
+def _hand_bone_lengths(snapshot: StepSnapshot, tip_tol: float) -> List[CheckResult]:
+    """Joint-to-joint segments stay exact; the skinned tip segments within `tip_tol`."""
     return [
         _segment_lengths(snapshot, "hand_bone_lengths", False, EXACT_TOL),
-        _segment_lengths(snapshot, "fingertip_lengths", True, TIP_TOL),
+        _segment_lengths(snapshot, "fingertip_lengths", True, tip_tol),
     ]
 
 
@@ -113,40 +119,85 @@ def _segment_lengths(snapshot: StepSnapshot, label: str, tips: bool, tol: float)
             a_ok[:, pairs[:, 0]] & a_ok[:, pairs[:, 1]]
         )
         diff = np.where(ok, np.abs(lengths(a) - lengths(b)), np.nan)
-        errs.append(diff.max(axis=1) if ok.any() else np.full(len(diff), np.nan))
+        errs.append(_row_max(diff))
     return _verdict(name, np.stack(errs, 1), tol, "m")
 
 
-def _noise_expected(draw: Dict, sides: List[str], clip) -> Dict[str, np.ndarray]:
-    """Per side, the (15, 3) rotation vector in radians the draw gives each hand joint."""
-    ratio = float(draw["dip_ratio"])
-    flexion = np.zeros(SLOT_COUNT)
-    for f, finger in enumerate(FINGERS):
-        s0, s1, s2 = FINGER_SLOTS[finger]
-        mcp, pip = float(draw["mcp_deg"][f]), float(draw["pip_deg"][f])
-        flexion[s0], flexion[s1], flexion[s2] = mcp, pip, ratio * pip
-    expected = {}
-    for side in sides:
-        axes = flexion_axes(clip.rest_joints, side)
-        expected[side] = np.radians(flexion)[:, None] * axes
-    return expected
+def _joint_bases(rest_joints, side: str) -> np.ndarray:
+    """
+    Per hand joint the basis (15, 3, 3), rows (flexion axis a, bone b, normal n = a x b), from rest.
+
+    Written here from the clip's rest joints, not from `handshape.flexion_axes` (a test compares
+    the two). The bone of a joint is its outgoing bone (the last joint of a finger uses its
+    incoming bone; fingertips are not joints). The palm normal is the normalised cross product of
+    the wrist-to-pinky-MCP and wrist-to-index-MCP vectors, signed to point to the palm side, which
+    in the SMPL-X rest (T) pose is down (-y) on both hands. The flexion axis is `bone x normal`,
+    so a positive turn about it curls the finger towards the palm.
+    """
+    rest = np.asarray(rest_joints, dtype=np.float64)
+    start, wrist = HAND_START[side], 20 if side == "left" else 21
+    to_index = rest[start + FINGER_SLOTS["index"][0]] - rest[wrist]
+    to_pinky = rest[start + FINGER_SLOTS["pinky"][0]] - rest[wrist]
+    palm = np.cross(to_pinky, to_index)
+    palm = palm / np.linalg.norm(palm)
+    if palm[1] > 0:
+        palm = -palm
+    bones = np.zeros((SLOT_COUNT, 3))
+    for s0, s1, s2 in FINGER_SLOTS.values():
+        p0, p1, p2 = rest[start + s0], rest[start + s1], rest[start + s2]
+        bones[s0], bones[s1], bones[s2] = p1 - p0, p2 - p1, p2 - p1
+    b = bones / np.linalg.norm(bones, axis=1, keepdims=True)
+    a = np.cross(b, palm)
+    a = a / np.linalg.norm(a, axis=1, keepdims=True)
+    return np.stack([a, b, np.cross(a, b)], axis=1)
 
 
-def _noise_angles(snapshot: StepSnapshot, ctx: CheckContext) -> CheckResult:
-    """Every joint's turn equals the drawn flexion about its axis; every other joint is still."""
-    name = f"{snapshot.name}.joint_angles"
+# Twist and abduction axes are true vectors, flexion a pseudovector: the right hand negates the
+# first two (the documented mirror convention of the offsets), flexion keeps its sign.
+_SIDE_SIGN = {"left": 1.0, "right": -1.0}
+
+
+def _offset_turns(rest_joints, side: str, offsets_deg) -> np.ndarray:
+    """(15, 3) expected rotation vectors (radians) of `offsets_deg` (flexion, twist, abduction)."""
+    basis = _joint_bases(rest_joints, side)
+    o = np.radians(np.asarray(offsets_deg, dtype=np.float64))
+    return o[:, 0:1] * basis[:, 0] + _SIDE_SIGN[side] * (
+        o[:, 1:2] * basis[:, 1] + o[:, 2:3] * basis[:, 2]
+    )
+
+
+def _turn_error(
+    snapshot: StepSnapshot, label: str, offsets_of_side: Dict[str, np.ndarray]
+) -> CheckResult:
+    """Every joint's applied turn matches the expected one; every other joint is still."""
+    name = f"{snapshot.name}.{label}"
     before, after = snapshot.before, snapshot.after
     expected = np.zeros(before.rotations.shape[1:])  # (J, 3), radians
-    for side, per_joint in _noise_expected(snapshot.draw, _hands_in_clip(before), before).items():
+    for side in _hands_in_clip(before):
         start = HAND_START[side]
-        expected[start : start + SLOT_COUNT] = per_joint
+        expected[start : start + SLOT_COUNT] = _offset_turns(
+            before.rest_joints, side, offsets_of_side[side]
+        )
     delta = left_delta_rotvec(before.rotations, after.rotations)  # (T, J, 3)
     err = np.degrees(np.linalg.norm(delta - expected[None], axis=-1))
     return _verdict(name, err, ANGLE_TOL_DEG, "deg")
 
 
+def _noise_offsets(draw: Dict) -> np.ndarray:
+    """(15, 3) flexion offsets (degrees) the draw gives each joint; DIP follows the PIP."""
+    ratio = float(draw["dip_ratio"])
+    offsets = np.zeros((SLOT_COUNT, 3))
+    for f, finger in enumerate(FINGERS):
+        s0, s1, s2 = FINGER_SLOTS[finger]
+        mcp, pip = float(draw["mcp_deg"][f]), float(draw["pip_deg"][f])
+        offsets[s0, 0], offsets[s1, 0], offsets[s2, 0] = mcp, pip, ratio * pip
+    return offsets
+
+
 def _noise_check(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
-    return [_noise_angles(snapshot, ctx)] + _hand_bone_lengths(snapshot)
+    offsets = _noise_offsets(snapshot.draw)
+    turns = _turn_error(snapshot, "joint_angles", {side: offsets for side in SIDES})
+    return [turns] + _hand_bone_lengths(snapshot, NOISE_TIP_TOL)
 
 
 def _noise_bounds(draw: Dict, ctx: CheckContext):
@@ -188,6 +239,10 @@ def _jitter_bounds(draw: Dict, ctx: CheckContext):
             lim = limits[slot, axis]
             out.append((f"{side}.joint{slot}.axis{axis}", value, -lim, lim))
     return out
+
+
+def _jitter_offsets_of(draw: Dict) -> Dict[str, np.ndarray]:
+    return {s: np.asarray(draw["offsets_deg"][s], dtype=np.float64) for s in SIDES}
 
 
 def _jitter_offsets(snapshot: StepSnapshot, ctx: CheckContext) -> CheckResult:
@@ -233,19 +288,28 @@ def _jitter_features(snapshot: StepSnapshot, ctx: CheckContext) -> CheckResult:
 
 
 def _fallback_identity(snapshot: StepSnapshot) -> CheckResult:
-    """A recorded `no_valid_redraw` means the output rotations equal the input."""
+    """A recorded `no_valid_redraw` means the output rotations and landmarks equal the input."""
     name = f"{snapshot.name}.fallback_identity"
-    same = np.array_equal(snapshot.before.rotations, snapshot.after.rotations, equal_nan=True)
-    if same:
-        return CheckResult(name, Status.PASS)
-    return CheckResult(name, Status.FAIL, reason="fallback recorded but the rotations changed")
+    before, after = outputs_pair(snapshot)
+    problems = []
+    if not np.array_equal(snapshot.before.rotations, snapshot.after.rotations, equal_nan=True):
+        problems.append("rotations changed")
+    if before is None or after is None:
+        return _not_evaluated(name, "no outputs to compare")
+    # every output array: world and image landmarks, masks, times (bytes, so NaN == NaN)
+    if fingerprint(before) != fingerprint(after):
+        problems.append("output landmarks or masks changed")
+    if problems:
+        return CheckResult(name, Status.FAIL, reason="fallback recorded but " + "; ".join(problems))
+    return CheckResult(name, Status.PASS)
 
 
 def _jitter_check(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
     results = [
         _jitter_features(snapshot, ctx),
         _jitter_offsets(snapshot, ctx),
-    ] + _hand_bone_lengths(snapshot)
+        _turn_error(snapshot, "applied_offsets", _jitter_offsets_of(snapshot.draw)),
+    ] + _hand_bone_lengths(snapshot, JITTER_TIP_TOL)
     if snapshot.draw.get("fallback") == "no_valid_redraw":
         results.append(_fallback_identity(snapshot))
     return results
@@ -272,6 +336,14 @@ def _expression_offsets(snapshot: StepSnapshot, ctx: CheckContext) -> List[Check
     groups = _group_of(before.blendshape_names)
     on = np.array([_enabled(ctx, g) for g in groups])
     delta = np.asarray(draw["offsets"], dtype=np.float64)[None, :]
+    if delta.shape[1] != len(groups):
+        return [
+            CheckResult(
+                f"{snapshot.name}.blendshape_offsets",
+                Status.FAIL,
+                reason=f"{delta.shape[1]} drawn offsets for {len(groups)} non-neutral scores",
+            )
+        ]
     if draw.get("noise") is not None:
         noise = np.asarray(draw["noise"], dtype=np.float64)
         if noise.shape[0] != before.blendshapes.shape[0]:
@@ -293,24 +365,31 @@ def _expression_offsets(snapshot: StepSnapshot, ctx: CheckContext) -> List[Check
     expected[valid, 1:] = np.clip(old[valid, 1:] + drawn[valid], 0.0, 1.0)
     diff = np.abs(new - expected)
     cols = np.concatenate([[True], on])  # neutral score and the enabled groups' scores
-    cols = np.concatenate([[True], on])  # neutral score and the enabled groups' scores
     usable = cols[None, :] & np.isfinite(diff)
     per_frame = np.where(usable.any(axis=1), np.where(usable, diff, 0.0).max(axis=1), np.nan)
     offsets = _verdict(f"{snapshot.name}.blendshape_offsets", per_frame, EXACT_TOL, "score")
     off_change = np.abs(new - old)[:, 1:][:, ~on]
     disabled = _verdict(
         f"{snapshot.name}.disabled_groups_unchanged",
-        off_change.max(axis=1) if off_change.size else np.full(len(old), np.nan),
-        0.0, "score",
-    )  # fmt: skip
+        _row_max(off_change) if off_change.size else np.full(len(old), np.nan),
+        0.0,
+        "score",
+    )
     return [offsets, disabled]
 
 
 def _expression_truncation(snapshot: StepSnapshot, ctx: CheckContext) -> CheckResult:
     name = f"{snapshot.name}.offsets_within_truncation"
     names = snapshot.before.blendshape_names
+    offsets = snapshot.draw["offsets"]
+    if len(offsets) != len(names) - 1:
+        return CheckResult(
+            name,
+            Status.FAIL,
+            reason=f"{len(offsets)} drawn offsets for {len(names) - 1} non-neutral scores",
+        )
     outside = []
-    for score, group, value in zip(names[1:], _group_of(names), snapshot.draw["offsets"]):
+    for score, group, value in zip(names[1:], _group_of(names), offsets):
         limit = float(ctx.ranges[group]["truncate"]) if _enabled(ctx, group) else 0.0
         if abs(float(value)) > limit + 1e-9:
             outside.append(f"{score}={float(value):.6g} beyond {limit:.6g}")
