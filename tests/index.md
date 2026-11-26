@@ -64,6 +64,7 @@ Run with `pytest tests/` from the repo root.
 | `test_lab_server.py` | Tests the lab routes with a fake store and models (setup mode, panes, uploads, saved settings) and the `kinetic-lab` host check |
 | `test_lab_schema.py` | Tests the lab knob schema: every lab entry and range key has a knob, defaults sit within limits, plain text is present, the extreme flag matches, and each knob's limits are accepted by the augmentation |
 | `test_lab_share.py` | Tests the share build: the pane grid (defaults, proven edges, extreme only where allowed), the size-budget choice, no modules or fetch in the page, mesh decimation and a small real zip |
+| `test_validation_replay.py` | Replay of a generated run: all four replay checks, an edited draw, a changed source, a camera-less clip and in-place mutation flags |
 | `test_validation_manifest.py` | Sample ids, source/sample snapshot round trips, manifest records and `generate_run` |
 | `test_lab_js.py` | Runs the Lab page's Node tests (`tests/js/*.test.js`) on freshly written fixtures; skips without `node` |
 | `test_lab_docs.py` | Tests that every Lab file is in its folder index, AGENTS.md lists the indexes, the setup page is a plain classic page, and the Lab doc is linked |
