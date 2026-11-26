@@ -258,8 +258,12 @@ def test_handshape_jitter_fallback():
     clip = base.replace(rotations=posed(angle))
     aug = HandshapeJitter(
         ranges={
-            "nonselected_sigma_deg": 300.0,
-            "selected_sigma_deg": 300.0,
+            "thumb_open_sigma_deg": 300.0,
+            "thumb_closed_sigma_deg": 300.0,
+            "thumb_twist_sigma_deg": 300.0,
+            "nonselected_abduction_sigma_deg": 300.0,
+            "selected_abduction_sigma_deg": 300.0,
+            "max_redraws": 0,
             "feature_margin_deg": 0.0,
         }
     )
@@ -289,17 +293,121 @@ def test_unknown_range_key_rejected():
         HandshapeJitter(ranges={"nope": 1.0})
 
 
-def test_handshape_jitter_rejects_zero_truncation():
-    with pytest.raises(ValueError, match="truncate_sigmas"):
-        HandshapeJitter({"truncate_sigmas": 0.0})
-    HandshapeJitter(
-        {
-            "truncate_sigmas": 0.0,
-            "nonselected_sigma_deg": 0.0,
-            "selected_sigma_deg": 0.0,
-            "selected_flexion_sigma_deg": 0.0,
-        }
+def test_handshape_jitter_rejects_bad_ranges():
+    with pytest.raises(ValueError, match="nonselected_cap_deg"):
+        HandshapeJitter({"nonselected_cap_deg": -1.0})
+    with pytest.raises(ValueError, match="drift_fraction"):
+        HandshapeJitter({"drift_fraction": 1.5})
+    HandshapeJitter({"selected_cap_deg": 0.0, "selected_flexion_sigma_deg": 3.0})
+
+
+HINGE_SLOTS = [FINGER_SLOTS[name][1:] for name in FINGERS[1:]]  # PIP, DIP
+
+
+def test_handshape_jitter_hinge_joints_have_no_twist_or_abduction():
+    clip = synthetic_clip(frames=6)
+    aug = HandshapeJitter()
+    for seed in range(20):
+        draw = sample(aug, clip, seed)
+        for side in ("left", "right"):
+            off = np.asarray(draw["offsets_deg"][side])
+            for slots in HINGE_SLOTS:
+                for slot in slots:
+                    assert off[slot, 1] == 0.0 and off[slot, 2] == 0.0
+            for name in FINGERS[1:]:
+                assert off[FINGER_SLOTS[name][0], 1] == 0.0  # MCP twist
+            assert off[13, 1] == off[13, 2] == off[14, 1] == off[14, 2] == 0.0  # thumb MCP, IP
+
+
+def test_handshape_jitter_dip_follows_pip():
+    clip = synthetic_clip(frames=6)
+    aug = HandshapeJitter()
+    res = 2.0 * aug.ranges["dip_residual_sigma_deg"]
+    for seed in range(20):
+        draw = sample(aug, clip, seed)
+        if draw.get("fallback"):
+            continue
+        off = np.asarray(draw["offsets_deg"]["left"])
+        for name in FINGERS[1:]:
+            _, pip, dip = FINGER_SLOTS[name]
+            ratio = 0.57 if name == "pinky" else 0.75
+            assert abs(off[dip, 0] - ratio * off[pip, 0]) <= res * draw["scale"] + 1e-9
+
+
+def pose_finger_bend(base, bend_target, side_starts=(("left", 25), ("right", 40))):
+    skeleton = get_skeleton()
+
+    def posed(angle):
+        rot = base.rotations.copy()
+        for side, start in side_starts:
+            axes = flexion_axes(skeleton.rest_joints, side)
+            for slot in (3, 4, 5):  # middle finger
+                rot[:, start + slot] = np.radians(angle / 3.0) * axes[slot]
+        return rot
+
+    angle = brentq(lambda a: features(posed(a), "left").bend_deg[0, 2] - bend_target, 1, 300)
+    return base.replace(rotations=posed(angle))
+
+
+def test_handshape_jitter_finger_near_boundary_does_not_flex():
+    clip = pose_finger_bend(zero_clip(frames=3), FLEXED_MIN_DEG + 4.0)
+    assert bend_margins(features(clip, "left"))[2] < 10.0
+    aug = HandshapeJitter()
+    for seed in range(10):
+        draw = sample(aug, clip, seed)
+        off = np.asarray(draw["offsets_deg"]["left"])
+        mid = FINGER_SLOTS["middle"]
+        assert off[mid[0], 0] == 0.0 and off[mid[1], 0] == 0.0
+        assert abs(off[mid[2], 0]) <= 2.0 * aug.ranges["dip_residual_sigma_deg"]
+
+
+def test_handshape_jitter_drift():
+    clip = synthetic_clip(frames=40)
+    off = HandshapeJitter(ranges={"drift_fraction": 0.0})
+    assert "drift_deg" not in sample(off, clip, 3)
+    aug = HandshapeJitter(ranges={"drift_fraction": 1.0})
+    draw = sample(aug, clip, 3)
+    assert not draw.get("fallback")
+    json.dumps(draw)
+    drift = np.asarray(draw["drift_deg"]["left"])
+    assert drift.shape == (40, 5)
+    assert np.ptp(drift[:, 1:], axis=0).max() > 0.5
+    assert drift.max() <= 2.0 * aug.ranges["thumb_open_sigma_deg"] * draw["scale"] + 1e-9
+    out = aug.apply(clip, draw, make_ctx())
+    assert not np.allclose(out.rotations[0, 25:40], out.rotations[20, 25:40]) or not np.allclose(
+        out.rotations[0, 25:40], clip.rotations[0, 25:40]
     )
+    for side in ("left", "right"):
+        assert not features_changed(features(clip, side), features(out, side))
+
+
+def test_handshape_jitter_accepted_draws_preserve_handshape():
+    skeleton = get_skeleton()
+    base = zero_clip(frames=8)
+    rot = base.rotations.copy()
+    for side, start in (("left", 25), ("right", 40)):
+        axes = flexion_axes(skeleton.rest_joints, side)
+        for slot in (3, 4, 5, 6, 7, 8, 9, 10, 11):  # middle, pinky, ring curled
+            rot[:, start + slot] = np.radians(60.0) * axes[slot]
+    clip = base.replace(rotations=rot)
+    aug = HandshapeJitter(ranges={"drift_fraction": 0.5})
+    used = 0
+    for seed in range(15):
+        draw = sample(aug, clip, seed)
+        json.dumps(draw)
+        if draw.get("fallback"):
+            continue
+        used += 1
+        out = aug.apply(clip, draw, make_ctx())
+        for side in ("left", "right"):
+            assert handshape_preserved(features(clip, side), features(out, side), 5.0)
+    assert used >= 8
+
+
+def test_handshape_jitter_records_redraws_and_scale():
+    draw = sample(HandshapeJitter(), synthetic_clip(frames=6), 2)
+    assert draw["scale"] == 0.5 ** draw["redraws"]
+    assert "thumb_open" in draw and set(draw["thumb_open"]) == {"left", "right"}
 
 
 def thumb_rot(side, flex=0.0, across_deg=0.0):
@@ -351,3 +459,14 @@ def test_bend_margins():
     margins = bend_margins(fake(bend))
     assert np.allclose(margins[:4], [20.0, 2.0, 35.0, 10.0])
     assert np.isnan(margins[4])
+
+
+def test_lowpass_noise_rejects_low_fps_and_is_unit_scale():
+    from kinetic_augment.augmentations.ranges import lowpass_noise
+
+    rng = np.random.default_rng(0)
+    with pytest.raises(ValueError, match="fps"):
+        lowpass_noise(rng, 10, 2, fps=4.0, cutoff_hz=2.0)
+    noise = lowpass_noise(rng, 3000, 3, fps=30.0, cutoff_hz=1.0)
+    assert noise.shape == (3000, 3)
+    assert 0.5 < noise.std() < 1.5

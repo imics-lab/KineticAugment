@@ -4,10 +4,16 @@ Week-4 finger augmentations on the SMPL-X hand joints.
 `FingerCoupledNoise` draws one flexion offset per finger MCP and PIP for the clip (constant over
 time). Index, middle, ring and pinky are coupled to their neighbour in that order
 (`x_f = c * x_(f-1) + sqrt(1 - c^2) * z_f`); the thumb is independent. The DIP follows the PIP at
-`dip_ratio`. `HandshapeJitter` draws a small rotation on every finger joint, larger on fingers
-that are not selected (see `handshape.selected_fingers`), and redraws it while it would change the
-handshape class (`handshape.features_changed`); after `max_redraws` redraws it gives up and
-returns the identity draw with `draw["fallback"] = "no_valid_redraw"`.
+`dip_ratio`. `HandshapeJitter` follows the finger anatomy: index to pinky get one total flexion (smaller for
+the selected fingers, see `handshape.selected_fingers`, larger for the others) split between MCP
+and PIP, a DIP that follows the PIP at a per-finger ratio plus a small residual, and MCP abduction;
+twist and PIP/DIP abduction stay 0 (hinge joints). Each finger's flexion cap shrinks to stay
+`boundary_margin_deg` short of its class threshold (`handshape.bend_margins`). The thumb moves by
+an open or closed set of sigmas. Optional `drift_fraction` adds slow low-passed flexion drift
+(`drift_hz`) over the frames. A draw is accepted when `handshape.handshape_preserved` holds on
+every valid hand, else it is redrawn at half the strength (sigmas, caps and drift, `0.5**k`);
+after `max_redraws` redraws it gives up and returns the identity offsets with
+`draw["fallback"] = "no_valid_redraw"`.
 
 Both apply their offsets to every frame with finite hand rotations, on each hand that is valid in
 at least one frame, in the convention of `handshape.apply_finger_offsets` (the same offsets move
@@ -24,16 +30,19 @@ from .handshape import (
     FINGER_SLOTS,
     FINGERS,
     HAND_START,
+    THUMB_THRESHOLD_DEG,
     apply_finger_offsets,
+    bend_margins,
     feature_signature,
-    features_changed,
     handshape_features,
+    handshape_preserved,
     selected_fingers,
 )
-from .ranges import check_truncation, truncated_normal
+from .ranges import lowpass_noise, truncated_normal
 
 SIDES = ("left", "right")
 _NEIGHBOUR_CHAIN = (1, 2, 3, 4)  # index -> middle -> ring -> pinky in FINGERS order
+_DIP_RATIO = {"index": 0.75, "middle": 0.75, "ring": 0.75, "pinky": 0.57}
 
 
 def _check_non_negative(ranges: Dict[str, Any], *keys: str) -> None:
@@ -112,53 +121,95 @@ class FingerCoupledNoise(ClipAugmentation):
 
 @AugmentationRegistry.register("fingers.handshape_jitter")
 class HandshapeJitter(ClipAugmentation):
-    """Per-joint finger jitter that leaves the handshape class (finger states, spread) alone."""
+    """Hinge-aware finger jitter that leaves the handshape class (fingers, spread, thumb) alone."""
 
     key = "handshape_jitter"
     regions = ("fingers",)
     DEFAULT_RANGES = {
-        "nonselected_sigma_deg": 7.5,
-        "selected_sigma_deg": 3.75,
-        "selected_flexion_sigma_deg": 2.0,
-        "truncate_sigmas": 2.0,
+        "nonselected_flexion_sigma_deg": 10.0,
+        "nonselected_cap_deg": 20.0,
+        "selected_flexion_sigma_deg": 3.0,
+        "selected_cap_deg": 6.0,
+        "nonselected_abduction_sigma_deg": 6.0,
+        "selected_abduction_sigma_deg": 4.0,
+        "thumb_open_sigma_deg": 10.0,
+        "thumb_twist_sigma_deg": 5.0,
+        "thumb_closed_sigma_deg": 3.0,
+        "boundary_margin_deg": 10.0,
+        "dip_residual_sigma_deg": 1.5,
+        "drift_fraction": 0.0,
+        "drift_hz": 1.0,
         "max_redraws": 5,
         "feature_margin_deg": 5.0,
     }
 
     def __init__(self, ranges: Optional[Dict[str, Any]] = None, probability: float = 1.0):
         super().__init__(ranges=ranges, probability=probability)
-        _check_non_negative(
-            self.ranges,
-            "nonselected_sigma_deg",
-            "selected_sigma_deg",
-            "selected_flexion_sigma_deg",
-            "truncate_sigmas",
-            "max_redraws",
-            "feature_margin_deg",
-        )
-        trunc = float(self.ranges["truncate_sigmas"])
-        for k in ("nonselected_sigma_deg", "selected_sigma_deg", "selected_flexion_sigma_deg"):
-            sigma = float(self.ranges[k])
-            check_truncation(sigma, trunc * sigma, f"{k} with truncate_sigmas")
+        _check_non_negative(self.ranges, *self.DEFAULT_RANGES)
+        if not 0.0 <= float(self.ranges["drift_fraction"]) <= 1.0:
+            raise ValueError("drift_fraction must be in [0, 1]")
 
-    def _draw_hand(self, rng: np.random.Generator, selected) -> np.ndarray:
-        """(15, 3) offsets in degrees. The thumb always gets the non-selected sigma."""
+    def _draw_hand(
+        self,
+        rng: np.random.Generator,
+        features,
+        selected,
+        thumb_open: bool,
+        scale: float,
+        frames: int,
+        fps: float,
+    ) -> Dict[str, Any]:
+        """One hand's draw at `scale`: offsets (15, 3), the MCP/PIP split u and optional drift."""
         r = self.ranges
-        trunc = float(r["truncate_sigmas"])
         offsets = _zeros()
+        margins = bend_margins(features)
+        split = np.full(5, 0.5)
+        caps = np.zeros(5)
         for f, name in enumerate(FINGERS):
-            if selected[f] and name != "thumb":
-                sigmas = (
-                    float(r["selected_flexion_sigma_deg"]),
-                    float(r["selected_sigma_deg"]),
-                    float(r["selected_sigma_deg"]),
-                )
-            else:
-                sigmas = (float(r["nonselected_sigma_deg"]),) * 3
-            for slot in FINGER_SLOTS[name]:
-                for axis, sigma in enumerate(sigmas):
-                    offsets[slot, axis] = float(truncated_normal(rng, sigma, trunc * sigma))
-        return offsets
+            if name == "thumb":
+                continue
+            sel = bool(selected[f])
+            sigma = float(
+                r["selected_flexion_sigma_deg" if sel else "nonselected_flexion_sigma_deg"]
+            )
+            cap = float(r["selected_cap_deg" if sel else "nonselected_cap_deg"])
+            if np.isfinite(margins[f]):
+                cap = min(cap, max(0.0, float(margins[f]) - float(r["boundary_margin_deg"])))
+            sigma, cap = sigma * scale, cap * scale
+            caps[f] = cap
+            delta = float(truncated_normal(rng, sigma, cap)) if cap > 0 else 0.0
+            u = float(rng.uniform(0.3, 0.7))
+            split[f] = u
+            s0, s1, s2 = FINGER_SLOTS[name]
+            ratio = _DIP_RATIO[name]
+            pip = (1.0 - u) * delta
+            res_sigma = float(r["dip_residual_sigma_deg"]) * scale
+            residual = float(truncated_normal(rng, res_sigma, 2.0 * res_sigma))
+            offsets[s0, 0], offsets[s1, 0], offsets[s2, 0] = u * delta, pip, ratio * pip + residual
+            abd = float(
+                r["selected_abduction_sigma_deg" if sel else "nonselected_abduction_sigma_deg"]
+            )
+            abd *= scale
+            offsets[s0, 2] = float(truncated_normal(rng, abd, 2.0 * abd))
+        if thumb_open:
+            flex = abd_t = float(r["thumb_open_sigma_deg"]) * scale
+            twist = float(r["thumb_twist_sigma_deg"]) * scale
+        else:
+            flex = abd_t = twist = float(r["thumb_closed_sigma_deg"]) * scale
+        c0, c1, c2 = FINGER_SLOTS["thumb"]
+        offsets[c0, 0] = float(truncated_normal(rng, flex, 2.0 * flex))
+        offsets[c0, 1] = float(truncated_normal(rng, twist, 2.0 * twist))
+        offsets[c0, 2] = float(truncated_normal(rng, abd_t, 2.0 * abd_t))
+        offsets[c1, 0] = float(truncated_normal(rng, flex, 2.0 * flex))
+        offsets[c2, 0] = float(truncated_normal(rng, flex, 2.0 * flex))
+        caps[0] = 2.0 * flex
+        out = {"offsets": offsets, "split": split, "drift": None}
+        fraction = float(r["drift_fraction"])
+        if fraction > 0 and frames >= 2:
+            noise = lowpass_noise(rng, frames, 5, fps, float(r["drift_hz"]))
+            amp = fraction * caps
+            out["drift"] = np.clip(noise * amp, -amp, amp)
+        return out
 
     def _hand_state(self, clip: ClipData, side: str, ctx: Any):
         """(frame mask, features) of one hand over its valid, finite frames, or None."""
@@ -171,6 +222,28 @@ class HandshapeJitter(ClipAugmentation):
         feats = handshape_features(clip.rotations[frames], clip.rest_joints, ctx.parents, side)
         return frames, feats
 
+    @staticmethod
+    def _move(rotations, rest_joints, side, offsets, drift=None, split=None, frames=None):
+        """Offsets (and optional per-frame flexion drift) turned into one hand."""
+        if drift is None:
+            return apply_finger_offsets(rotations, rest_joints, side, offsets, frames=frames)
+        out = np.array(rotations, dtype=np.float64, copy=True)
+        sel = np.arange(len(out)) if frames is None else np.arange(len(out))[np.asarray(frames)]
+        for t in sel:
+            per = np.array(offsets, dtype=np.float64, copy=True)
+            for f, name in enumerate(FINGERS):
+                d = float(drift[t, f])
+                s0, s1, s2 = FINGER_SLOTS[name]
+                if name == "thumb":
+                    per[s0, 0] += d
+                else:
+                    pip = (1.0 - float(split[f])) * d
+                    per[s0, 0] += float(split[f]) * d
+                    per[s1, 0] += pip
+                    per[s2, 0] += _DIP_RATIO[name] * pip
+            out = apply_finger_offsets(out, rest_joints, side, per, frames=[t])
+        return out
+
     def sample(self, rng: np.random.Generator, clip: ClipData, ctx: Any) -> Dict[str, Any]:
         margin = float(self.ranges["feature_margin_deg"])
         state = {}
@@ -182,40 +255,70 @@ class HandshapeJitter(ClipAugmentation):
         if not state:
             return draw
         selected = {s: selected_fingers(f) for s, (_, f) in state.items()}
+        thumb_open = {}
+        for s, (_, f) in state.items():
+            ab = f.thumb_abduction_deg[np.isfinite(f.thumb_abduction_deg)]
+            thumb_open[s] = bool(len(ab) and np.median(ab) >= THUMB_THRESHOLD_DEG)
         symmetric = len(state) == 2 and feature_signature(state["left"][1]) == feature_signature(
             state["right"][1]
         )
         draw["symmetric"] = bool(symmetric)
         draw["selected"] = {s: list(v) for s, v in selected.items()}
-        for attempt in range(int(self.ranges["max_redraws"]) + 1):
+        draw["thumb_open"] = dict(thumb_open)
+        total = len(clip.rotations)
+        max_redraws = int(self.ranges["max_redraws"])
+        for attempt in range(max_redraws + 1):
+            scale = 0.5**attempt
+
+            def one(side):
+                _, feats = state[side]
+                return self._draw_hand(
+                    rng, feats, selected[side], thumb_open[side], scale, total, clip.fps
+                )
+
             if symmetric:
-                shared = self._draw_hand(rng, selected["left"])
-                offsets = {s: shared for s in state}
+                shared = one("left")
+                hands = {s: shared for s in state}
             else:
-                offsets = {s: self._draw_hand(rng, selected[s]) for s in state}
+                hands = {s: one(s) for s in state}
             ok = True
             for side, (frames, before) in state.items():
-                moved = apply_finger_offsets(
-                    clip.rotations[frames], clip.rest_joints, side, offsets[side]
-                )
-                after = handshape_features(moved, clip.rest_joints, ctx.parents, side)
-                if features_changed(before, after, margin):
+                h = self._hand_state_moved(clip, side, hands[side], frames)
+                after = handshape_features(h, clip.rest_joints, ctx.parents, side)
+                if not handshape_preserved(before, after, margin):
                     ok = False
                     break
             if ok:
                 for side in state:
-                    draw["offsets_deg"][side] = offsets[side].tolist()
+                    draw["offsets_deg"][side] = hands[side]["offsets"].tolist()
+                if any(h["drift"] is not None for h in hands.values()):
+                    draw["drift_deg"] = {s: hands[s]["drift"].tolist() for s in state}
+                    draw["drift_split"] = {s: hands[s]["split"].tolist() for s in state}
                 draw["redraws"] = attempt
+                draw["scale"] = scale
                 return draw
         draw["fallback"] = "no_valid_redraw"
-        draw["redraws"] = int(self.ranges["max_redraws"])
+        draw["redraws"] = max_redraws
+        draw["scale"] = 0.5**max_redraws
         return draw
+
+    def _hand_state_moved(self, clip, side, hand, frames):
+        moved = self._move(
+            clip.rotations, clip.rest_joints, side, hand["offsets"], hand["drift"], hand["split"]
+        )
+        return moved[frames]
 
     def apply(self, target: ClipData, draw: Dict[str, Any], ctx: ChainContext) -> ClipData:
         rotations = np.array(target.rotations, dtype=np.float64, copy=True)
+        drift = draw.get("drift_deg")
         for side in _valid_hands(target):
             offsets = np.asarray(draw["offsets_deg"][side], dtype=np.float64)
-            rotations = apply_finger_offsets(rotations, target.rest_joints, side, offsets)
+            if drift is not None:
+                d = np.asarray(drift[side], dtype=np.float64)
+                split = np.asarray(draw["drift_split"][side], dtype=np.float64)
+                rotations = self._move(rotations, target.rest_joints, side, offsets, d, split)
+            else:
+                rotations = apply_finger_offsets(rotations, target.rest_joints, side, offsets)
         return target.replace(rotations=rotations)
 
     def identity_draw(self) -> Dict[str, Any]:
@@ -223,4 +326,6 @@ class HandshapeJitter(ClipAugmentation):
         return {
             "offsets_deg": {"left": zeros, "right": [list(r) for r in zeros]},
             "symmetric": True,
+            "redraws": 0,
+            "scale": 1.0,
         }

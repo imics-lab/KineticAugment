@@ -288,7 +288,7 @@ def test_chain_warp_then_drop_on_frame_clock(drop):
     "region, key, ranges",
     [
         ("body", "location_jitter", "sigma_mm: 12.5\n        truncate_mm: 0"),
-        ("fingers", "handshape_jitter", "truncate_sigmas: 0"),
+        ("fingers", "handshape_jitter", "nonselected_cap_deg: -1"),
         ("face", "expression_jitter", "brows: {enabled: true, sigma: 0.06, truncate: 0}"),
         ("body", "joint_coupled_noise", "chain_coupling: 1.5"),
     ],

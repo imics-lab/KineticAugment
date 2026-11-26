@@ -12,12 +12,11 @@ The draw holds the 51 offsets (zero for disabled groups) and the optional noise 
 from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
-from scipy.signal import butter, filtfilt, freqz
 
 from ..body_model.face_correspondence import RIGID
 from .base import AugmentationRegistry, ClipAugmentation
 from .clip import ChainContext, ClipData
-from .ranges import check_truncation, truncated_normal
+from .ranges import check_truncation, lowpass_noise, truncated_normal
 
 BLENDSHAPE_GROUPS: Dict[str, Callable[[str], bool]] = {
     "brows": lambda n: n.startswith("brow"),
@@ -53,18 +52,6 @@ def fit_expression_map(
     for p in RIGID:
         w[:, 3 * p : 3 * p + 3] = 0.0
     return w, median
-
-
-def _lowpass_noise(rng: np.random.Generator, frames: int, cols: int, fps: float) -> np.ndarray:
-    """Unit-std Gaussian noise low-passed at 2 Hz (zero phase), shape (frames, cols)."""
-    if fps <= 4.0:
-        raise ValueError(f"frame_noise needs fps > 4 for the 2 Hz low-pass, got fps={fps}")
-    b, a = butter(2, 2.0, fs=fps)
-    pad = int(np.ceil(3.0 * fps))
-    noise = rng.normal(size=(frames + 2 * pad, cols))
-    _, h = freqz(b, a, worN=4096)
-    gain = float(np.sqrt(np.mean(np.abs(h) ** 4)))
-    return filtfilt(b, a, noise, axis=0)[pad : pad + frames] / gain
 
 
 @AugmentationRegistry.register("face.expression_jitter")
@@ -130,7 +117,9 @@ class ExpressionJitter(ClipAugmentation):
         if std > 0:
             mask = self._enabled_mask(names)
             noise = np.zeros((clip.blendshapes.shape[0], len(offsets)))
-            noise[:, mask] = _lowpass_noise(rng, noise.shape[0], int(mask.sum()), clip.fps) * std
+            noise[:, mask] = (
+                lowpass_noise(rng, noise.shape[0], int(mask.sum()), clip.fps, cutoff_hz=2.0) * std
+            )
             draw["noise"] = noise.tolist()
         n_valid = int(self._valid_frames(clip).sum())
         if n_valid == 0 or n_valid < int(self.ranges["min_face_frames"]):

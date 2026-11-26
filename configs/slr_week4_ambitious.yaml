@@ -58,11 +58,20 @@ regions:
       enabled: true  # setting: on/off switch for this augmentation
       probability: 1.0  # setting: chance the augmentation runs on a clip
       ranges:
-        nonselected_sigma_deg: 7.5  # proven: none — no published range ("finger-tree rotate" gives no angle [T])
-        selected_sigma_deg: 3.75  # proven: none — no published range [T]
-        selected_flexion_sigma_deg: 2.0  # proven: none — no published range [T]
-        truncate_sigmas: 2.0  # setting: truncation in standard deviations
-        max_redraws: 5  # setting: redraws allowed before falling back to no change
+        nonselected_flexion_sigma_deg: 10.0  # proven: none — no published range ("finger-tree rotate" gives no angle [T])
+        nonselected_cap_deg: 20.0  # setting: most the total bend of a non-defining finger may change
+        selected_flexion_sigma_deg: 3.0  # proven: none — no published range [T]
+        selected_cap_deg: 6.0  # setting: most the total bend of a defining finger may change
+        nonselected_abduction_sigma_deg: 6.0  # proven: none — no published range [T]
+        selected_abduction_sigma_deg: 4.0  # proven: none — no published range [T]
+        thumb_open_sigma_deg: 10.0  # proven: none — no published range [T]
+        thumb_twist_sigma_deg: 5.0  # proven: none — no published range [T]
+        thumb_closed_sigma_deg: 3.0  # proven: none — no published range [T]
+        boundary_margin_deg: 10.0  # setting: distance a finger's bend keeps from a class boundary
+        dip_residual_sigma_deg: 1.5  # setting: fingertip joint deviation from following the middle joint
+        drift_fraction: 0.0  # setting: share of the cap used as slow drift over time (0 = none)
+        drift_hz: 1.0  # setting: low-pass cut-off of the drift
+        max_redraws: 5  # setting: redraws (at half strength each) allowed before falling back to no change
         feature_margin_deg: 5.0  # setting: margin kept from the handshape class thresholds
   face:
     expression_jitter:

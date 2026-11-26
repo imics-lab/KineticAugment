@@ -314,37 +314,51 @@ fingers.joint_coupled_noise:
     active: true
 fingers.handshape_jitter:
   title: Handshape-safe finger jitter
-  does: 'Jitters every finger joint while keeping the handshape: which fingers are selected, open or closed,
-    how far apart they are, and the thumb. If a random change would turn it into a different handshape,
-    a new change is drawn; after 5 tries the clip is left unchanged.'
+  does: 'Bends the finger joints the way real fingers move (knuckle and middle joint together, the fingertip
+    joint following) while keeping the handshape: which fingers are selected, open or closed, how far
+    apart they are, and the thumb. If a change would turn it into a different handshape, a weaker one is
+    drawn; after 5 tries the clip is left unchanged.'
   changes:
-  - the joints of the fingers that do not define the handshape, and the thumb, most (typical change 7.5°);
-    the defining fingers less
+  - the bend of the fingers that do not define the handshape, most (typical change 10°, at most 20°);
+    the defining fingers less (3°, at most 6°), and the thumb
   keeps:
   - the handshape class
   - the arms, wrists and face
   - the timing
   proven: No published range; GISLR's “finger-tree rotate” gives no angle [T]
-  used: Typical change 7.5° for the non-defining fingers and thumb, 3.75° for the defining fingers and
-    2° for their bend, never more than twice the typical size (σ 7.5°, 3.75°, flexion σ 2°, all ≤ 2σ)
+  used: Typical bend change 10° (at most 20°) for the non-defining fingers and 3° (at most 6°) for the
+    defining fingers, kept 10° short of the open/curved/closed boundaries; sideways spread 6° and 4°;
+    thumb 10° open (5° twist) or 3° closed, at most twice those
   extreme: false
   knobs:
-  - key: nonselected_sigma_deg
+  - key: nonselected_flexion_sigma_deg
     kind: scalar
-    plain: How much the fingers that do not define the handshape, and the thumb, are jittered.
-    technical: non-selected σ (nonselected_sigma_deg)
+    plain: How much the fingers that do not define the handshape bend more or less.
+    technical: non-selected flexion σ (nonselected_flexion_sigma_deg)
     unit: °
     proven: null
     limits:
     - 0
-    - 15
+    - 20
     step: 0.25
     share: true
     active: true
-  - key: selected_sigma_deg
+  - key: nonselected_cap_deg
     kind: scalar
-    plain: How much the fingers that define the handshape are jittered.
-    technical: selected σ (selected_sigma_deg)
+    plain: The most those fingers' total bend can change.
+    technical: non-selected cap (nonselected_cap_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 40
+    step: 0.5
+    share: false
+    active: true
+  - key: selected_flexion_sigma_deg
+    kind: scalar
+    plain: How much the fingers that define the handshape bend more or less.
+    technical: selected flexion σ (selected_flexion_sigma_deg)
     unit: °
     proven: null
     limits:
@@ -353,10 +367,94 @@ fingers.handshape_jitter:
     step: 0.25
     share: true
     active: true
-  - key: selected_flexion_sigma_deg
+  - key: selected_cap_deg
     kind: scalar
-    plain: How much the defining fingers' bend is jittered.
-    technical: selected flexion σ (selected_flexion_sigma_deg)
+    plain: The most the defining fingers' total bend can change.
+    technical: selected cap (selected_cap_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 15
+    step: 0.5
+    share: false
+    active: true
+  - key: nonselected_abduction_sigma_deg
+    kind: scalar
+    plain: How much the non-defining fingers spread sideways at the knuckle.
+    technical: non-selected abduction σ (nonselected_abduction_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 12
+    step: 0.25
+    share: false
+    active: true
+  - key: selected_abduction_sigma_deg
+    kind: scalar
+    plain: How much the defining fingers spread sideways at the knuckle.
+    technical: selected abduction σ (selected_abduction_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 8
+    step: 0.25
+    share: false
+    active: true
+  - key: thumb_open_sigma_deg
+    kind: scalar
+    plain: How much an open (held out) thumb is moved.
+    technical: open thumb σ (thumb_open_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 20
+    step: 0.25
+    share: false
+    active: true
+  - key: thumb_twist_sigma_deg
+    kind: scalar
+    plain: How much an open thumb is twisted at its base.
+    technical: thumb twist σ (thumb_twist_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 10
+    step: 0.25
+    share: false
+    active: true
+  - key: thumb_closed_sigma_deg
+    kind: scalar
+    plain: How much a closed (tucked) thumb is moved.
+    technical: closed thumb σ (thumb_closed_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 8
+    step: 0.25
+    share: false
+    active: true
+  - key: boundary_margin_deg
+    kind: scalar
+    plain: How far from the open/curved/closed boundary a finger's bend must stay before it may move at all.
+    technical: boundary margin (boundary_margin_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 20
+    step: 0.5
+    share: false
+    active: true
+  - key: dip_residual_sigma_deg
+    kind: scalar
+    plain: Extra random bend of the fingertip joint beyond following the middle joint.
+    technical: DIP residual σ (dip_residual_sigma_deg)
     unit: °
     proven: null
     limits:
@@ -365,21 +463,33 @@ fingers.handshape_jitter:
     step: 0.25
     share: false
     active: true
-  - key: truncate_sigmas
+  - key: drift_fraction
     kind: scalar
-    plain: How many typical sizes of change (σ) a joint may move away from where it was, at most.
-    technical: truncation (truncate_sigmas)
-    unit: σ
+    plain: How much of each finger's allowed change drifts slowly over time (0 = none).
+    technical: drift fraction (drift_fraction)
+    unit: 0–1
     proven: null
     limits:
-    - 0.5
-    - 4
+    - 0
+    - 1
+    step: 0.05
+    share: false
+    active: true
+  - key: drift_hz
+    kind: scalar
+    plain: How fast that slow drift wanders.
+    technical: drift rate (drift_hz)
+    unit: Hz
+    proven: null
+    limits:
+    - 0.1
+    - 2
     step: 0.1
     share: false
     active: true
   - key: max_redraws
     kind: scalar
-    plain: How many times a draw that would change the handshape is retried before leaving the clip alone.
+    plain: How many times a draw that would change the handshape is retried at half strength before leaving the clip alone.
     technical: max redraws (max_redraws)
     unit: tries
     proven: null
@@ -392,8 +502,7 @@ fingers.handshape_jitter:
     active: true
   - key: feature_margin_deg
     kind: scalar
-    plain: How far a finger must stay from the angle at which its handshape would count as a different
-      shape.
+    plain: How far a finger must stay from the angle at which its handshape would count as a different shape.
     technical: feature margin (feature_margin_deg)
     unit: °
     proven: null
