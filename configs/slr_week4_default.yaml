@@ -82,24 +82,26 @@ regions:
       probability: 1.0  # setting: chance the augmentation runs on a clip
       ranges:
         brows:
-          enabled: true  # setting: blendshape group on
-          sigma: 0.0625  # proven: none — no published range; lexical mouth patterns excluded [L7.3, L1.5]
-          truncate: 0.125  # proven: none — no published range [L7.3, L1.5]
+          enabled: true  # setting: face group on
+          sigma_mm: 1.25  # proven: none — no published range; lexical mouth patterns excluded [L7.3, L1.5]
+          truncate_mm: 3.0  # proven: none — no published range [L7.3, L1.5]
         eyes:
-          enabled: true  # setting: blendshape group on
-          sigma: 0.0625  # proven: none — no published range [L7.3, L1.5]
-          truncate: 0.125  # proven: none — no published range [L7.3, L1.5]
+          enabled: true  # setting: face group on
+          sigma_mm: 0.75  # proven: none — no published range [L7.3, L1.5]
+          truncate_mm: 2.0  # proven: none — no published range [L7.3, L1.5]
         cheeks_nose:
-          enabled: true  # setting: blendshape group on
-          sigma: 0.0375  # proven: none — no published range [L7.3, L1.5]
-          truncate: 0.075  # proven: none — no published range [L7.3, L1.5]
+          enabled: true  # setting: face group on
+          sigma_mm: 0.75  # proven: none — no published range [L7.3, L1.5]
+          truncate_mm: 2.0  # proven: none — no published range [L7.3, L1.5]
+        gaze:
+          enabled: true  # setting: face group on
+          sigma_deg: 4.0  # proven: none — no published range [L7.3, L1.5]
+          truncate_deg: 10.0  # proven: none — no published range [L7.3, L1.5]
         mouth_jaw:
           enabled: false  # setting: off, lexical mouth patterns can change the sign [L7.3, L1.5]
-          sigma: 0.0375  # proven: none — no published range; only used if switched on for an experiment
-          truncate: 0.075  # proven: none — no published range; only used if switched on for an experiment
-        frame_noise: 0.0  # proven: none — per-frame noise is off
-        min_face_frames: 30  # setting: fewest face frames a clip needs for the jitter
-        ridge_alpha: 0.01  # setting: ridge penalty of the blendshape-to-points fit
+          scale: [0.8, 1.2]  # proven: none — lip-size factor, log-uniform; only used if switched on for an experiment
+        side_coupling: 0.7  # setting: how alike the two sides of the face change (0 = independent, 1 = identical)
+        frame_noise_mm: 0.0  # proven: none — per-frame noise is off
   temporal:
     time_warp:
       enabled: true  # setting: on/off switch for this augmentation

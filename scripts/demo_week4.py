@@ -130,9 +130,12 @@ def detail(name: str, draws: Dict[str, Any], clip, frames: int) -> str:
         }
         return f"largest offset L {worst['left']:.1f}°, R {worst['right']:.1f}°"
     if entry == "face.expression_jitter":
-        names = clip.blendshape_names[1:]
-        top = sorted(zip(d["offsets"], names), key=lambda p: -abs(p[0]))[:3]
-        return ", ".join(f"{n} {v:+.3f}" for v, n in top if v)
+        mm = lambda k: max(abs(v) for v in d[k].values())  # noqa: E731
+        return (
+            f"brows up to {mm('brows_mm'):.2f} mm, eyes {mm('eyes_mm'):.2f} mm, "
+            f"cheeks {mm('cheeks_mm'):.2f} mm, gaze yaw {d['gaze_deg']['yaw']:+.1f}° "
+            f"pitch {d['gaze_deg']['pitch']:+.1f}°"
+        )
     if entry == "temporal.time_warp":
         return f"duration ×{d['duration']:.3f}, {clip.frames} → {frames} frames"
     if entry == "temporal.frame_drop":

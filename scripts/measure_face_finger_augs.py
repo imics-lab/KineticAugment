@@ -4,11 +4,10 @@ Week-5 check of the face and finger augmentations on the cached round-trip clips
 
 `build` makes a `ClipData` per clip in data/round_trip_eval (V1.3 round trip on the signing span,
 camera fitted) and pickles it to the cache dir. `measure` runs `fingers.joint_coupled_noise`,
-`fingers.handshape_jitter` and `face.expression_jitter` (one blendshape group at a time) for each
+`fingers.handshape_jitter` and `face.expression_jitter` (one group at a time) for each
 seed and writes JSON: handshape-class flips (strict, with the 5 degree margin, and the clip-level
 signature), wrist-relative fingertip displacement in mm, handshape-jitter fallbacks and PIP/DIP
-off-axis rotation, face-point displacement in mm, the clip's natural face-point spread, the ridge
-fit, and how much of each score offset survives the [0, 1] clip. `summary` prints the pooled
+off-axis rotation, face-point displacement in mm, the clip's natural face-point spread. `summary` prints the pooled
 numbers. Results: docs/Week5_Face_Finger_Augmentations.md.
 
 Usage (from the repo root):
@@ -40,11 +39,7 @@ import numpy as np
 
 warnings.filterwarnings("ignore")
 from kinetic_augment.augmentations.clip import ChainContext
-from kinetic_augment.augmentations.face import (
-    BLENDSHAPE_GROUPS,
-    ExpressionJitter,
-    fit_expression_map,
-)
+from kinetic_augment.augmentations.face import ExpressionJitter
 from kinetic_augment.augmentations.fingers import FingerCoupledNoise, HandshapeJitter
 from kinetic_augment.augmentations.handshape import (
     FINGERS,
@@ -192,26 +187,15 @@ def face_trial(clip, base):
         np.mean(np.linalg.norm(fl.std(axis=0), axis=-1)) * 1000
     )
     res["face_width_mm"] = float(np.ptp(clip.face_local[valid][:, :, 0], axis=1).mean() * 1000)
-    # ridge fit quality (in-sample R^2 of point offsets from scores)
-    w, med = fit_expression_map(clip.face_local, clip.blendshapes, clip.face_valid, 0.01)
-    x = clip.blendshapes[valid, 1:] - clip.blendshapes[valid, 1:].mean(axis=0)
-    y = (clip.face_local[valid] - med).reshape(int(valid.sum()), -1)
-    pred = x @ w
-    yc = y - y.mean(axis=0)
-    cols = np.concatenate([[3 * p, 3 * p + 1, 3 * p + 2] for p in NONRIGID])
-    res["ridge_r2"] = float(
-        1 - ((y - y.mean(0) - (pred - pred.mean(0)))[:, cols] ** 2).sum() / (yc[:, cols] ** 2).sum()
-    )
     # per-score variance in the clip and score levels
     bs = clip.blendshapes[valid, 1:]
     res["score_std_median"] = float(np.median(bs.std(axis=0)))
     res["frac_scores_near_zero"] = float(np.mean(np.median(bs, axis=0) < 0.05))
     per_group = {}
-    for g in BLENDSHAPE_GROUPS:
-        rng_cfg = {k: {"enabled": k == g} for k in BLENDSHAPE_GROUPS}
-        if g == "mouth_jaw":
-            rng_cfg[g]["sigma"] = 0.0375
-        disp_mean, disp_p95, kept, requested = [], [], [], []
+    for g in ("brows", "eyes", "cheeks_nose", "gaze", "mouth_jaw"):
+        rng_cfg = {k: {"enabled": k == g} for k in ("brows", "eyes", "cheeks_nose", "gaze")}
+        rng_cfg["mouth_jaw"] = {"enabled": g == "mouth_jaw"}
+        disp_mean, disp_p95 = [], []
         for seed in range(SEEDS):
             aug = ExpressionJitter(ranges=rng_cfg)
             draw = aug.sample(np.random.default_rng(seed), clip, None)
@@ -225,16 +209,9 @@ def face_trial(clip, base):
             )
             disp_mean.append(float(d.mean()))
             disp_p95.append(float(np.percentile(d, 95)))
-            req = np.abs(np.asarray(draw["offsets"]))
-            got = np.abs(out.blendshapes[valid, 1:] - clip.blendshapes[valid, 1:]).mean(axis=0)
-            m = req > 0
-            requested.append(float(req[m].mean()))
-            kept.append(float(got[m].mean() / req[m].mean()))
         per_group[g] = {
             "point_disp_mm_mean": float(np.mean(disp_mean)),
             "point_disp_mm_p95": float(np.mean(disp_p95)),
-            "score_offset_requested": float(np.mean(requested)),
-            "share_of_offset_surviving_clip": float(np.mean(kept)),
         }
     res["groups"] = per_group
     # default config (brows+eyes+cheeks) full-pipeline displacement in world output
@@ -306,7 +283,7 @@ def summary(path):
     f = [v["face"] for v in r.values()]
     print("  face frames per clip:", [x["n_face_frames"] for x in f])
     print(
-        "  clips falling back (<30 face frames):",
+        "  clips falling back (no face frames):",
         sum(x.get("default_fallback") is not None for x in f),
         "/",
         len(f),
@@ -315,19 +292,17 @@ def summary(path):
     for k in (
         "natural_point_std_mm_mean",
         "face_width_mm",
-        "ridge_r2",
         "score_std_median",
         "frac_scores_near_zero",
     ):
         print(
             f"  {k}: {np.mean([x[k] for x in ok]):.3f}  (range {np.min([x[k] for x in ok]):.3f}-{np.max([x[k] for x in ok]):.3f})"
         )
-    for g in ("brows", "eyes", "cheeks_nose", "mouth_jaw"):
+    for g in ("brows", "eyes", "cheeks_nose", "gaze", "mouth_jaw"):
         gs = [x["groups"][g] for x in ok]
         print(
             f"  {g}: disp mean {np.mean([q['point_disp_mm_mean'] for q in gs]):.2f} mm, "
-            f"p95 {np.mean([q['point_disp_mm_p95'] for q in gs]):.2f} mm (max clip {np.max([q['point_disp_mm_p95'] for q in gs]):.2f}), "
-            f"offset kept after clip {np.mean([q['share_of_offset_surviving_clip'] for q in gs]):.0%}"
+            f"p95 {np.mean([q['point_disp_mm_p95'] for q in gs]):.2f} mm (max clip {np.max([q['point_disp_mm_p95'] for q in gs]):.2f})"
         )
 
 

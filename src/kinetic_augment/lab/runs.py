@@ -64,8 +64,8 @@ RUNS: Dict[str, Run] = {
     "face.expression_jitter": Run(
         "face",
         "expression jitter",
-        "brow, eye and cheek/nose blendshapes offset once per clip (σ 0.0625, 0.0625, 0.0375) "
-        "and the face points moved to match; mouth and jaw stay off",
+        "brows (σ 1.25 mm), upper eyelids and cheeks (σ 0.75 mm) moved and the gaze turned "
+        "(σ 4°) once per clip, scores updated to match; mouth and jaw stay off",
         "face.expression_jitter",
     ),
     "temporal.time_warp.uniform": Run(

@@ -289,7 +289,7 @@ def test_chain_warp_then_drop_on_frame_clock(drop):
     [
         ("body", "location_jitter", "sigma_mm: 12.5\n        truncate_mm: 0"),
         ("fingers", "handshape_jitter", "nonselected_cap_deg: -1"),
-        ("face", "expression_jitter", "brows: {enabled: true, sigma: 0.06, truncate: 0}"),
+        ("face", "expression_jitter", "brows: {enabled: true, sigma_mm: 1.25, truncate_mm: 0}"),
         ("body", "joint_coupled_noise", "chain_coupling: 1.5"),
     ],
 )
@@ -403,9 +403,10 @@ def test_chain_records_wrist_movement():
 def test_chain_copies_draw_fallbacks():
     from tests.clip_fixtures import get_skeleton, synthetic_clip
 
-    clip = synthetic_clip(frames=12)  # fewer face frames than min_face_frames (30)
+    clip = synthetic_clip(frames=12)
+    clip = clip.replace(face_valid=np.zeros(12, dtype=bool))  # no face frames at all
     result = AugmentationChain(only("face.expression_jitter"), get_skeleton()).run(clip)
-    assert result.fallbacks == {"face.expression_jitter": "too_few_face_frames"}
+    assert result.fallbacks == {"face.expression_jitter": "no_face_frames"}
 
 
 @requires_smplx

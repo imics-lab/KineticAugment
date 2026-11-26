@@ -551,27 +551,27 @@ fingers.handshape_jitter:
     active: true
 face.expression_jitter:
   title: Facial expression jitter
-  does: 'Shifts the facial expression a little for the whole clip: the brow, eye and cheek/nose expression
-    scores (blendshapes) each get one random offset, and the face points move to match through a map from
-    scores to points fitted on the clip. Mouth and jaw stay as they are, since mouth patterns can change
-    the sign.'
+  does: 'Shifts the face points directly, in millimetres, for the whole clip: each brow, the upper eyelids
+    and the cheeks get one random up/down offset (the two sides partly alike), and the eyes get one random
+    gaze turn. The expression scores (blendshapes) are updated to match. Mouth and jaw stay as they are,
+    since mouth patterns can change the sign.'
   changes:
-  - the brows, eyelids and cheeks, by a few millimetres
+  - the brows, upper eyelids and cheeks, by a few millimetres
+  - where the eyes look, by a few degrees
   - the face expression scores (blendshapes)
   keeps:
   - the mouth and jaw
   - the head's direction and the face points that do not move with expression
   - the body, hands and timing
   proven: No published range; mouth patterns excluded because they can carry meaning [L7.3, L1.5]
-  used: Typical change 0.0625 for brows and eyes, at most 0.125; 0.0375 for cheeks and nose, at most 0.075;
-    mouth and jaw off. Scores run from 0 (none) to 1 (full) (σ 0.0625, ≤ 0.125; cheeks/nose σ 0.0375,
-    ≤ 0.075)
+  used: Typical change 1.25 mm for brows, at most 3 mm; 0.75 mm for eyelids and cheeks/nose, at most 2 mm;
+    gaze 4°, at most 10°; mouth and jaw off (σ 1.25 mm, ≤ 3 mm; eyes/cheeks σ 0.75 mm, ≤ 2 mm; gaze σ 4°, ≤ 10°)
   note: 'The change is a few millimetres: use the face view to see it.'
   extreme: true
   knobs:
   - key: brows.enabled
     kind: bool
-    plain: Whether the brow expression is changed at all.
+    plain: Whether the brow is changed at all.
     technical: brow switch (brows.enabled)
     unit: ''
     proven: null
@@ -579,67 +579,67 @@ face.expression_jitter:
     step: null
     share: false
     active: true
-  - key: brows.sigma
+  - key: brows.sigma_mm
     kind: scalar
-    plain: How much the brow expression score is changed, typically (scores run from 0 = none to 1 = full).
-    technical: brow σ (brows.sigma)
-    unit: score
+    plain: How far the brow is moved up or down, typically.
+    technical: brow σ (brows.sigma_mm)
+    unit: 'mm'
     proven: null
     limits:
     - 0
-    - 0.125
-    step: 0.0025
+    - 3
+    step: 0.05
     share: true
     active: true
-  - key: brows.truncate
+  - key: brows.truncate_mm
     kind: scalar
-    plain: The most the brow expression score can ever be changed (scores run from 0 = none to 1 = full).
-    technical: brow truncation (brows.truncate)
-    unit: score
+    plain: The most the brow can ever be moved.
+    technical: brow truncation (brows.truncate_mm)
+    unit: 'mm'
     proven: null
     limits:
-    - 0.005
-    - 0.25
-    step: 0.0025
+    - 0.1
+    - 6
+    step: 0.05
     share: false
     active: true
   - key: eyes.enabled
     kind: bool
-    plain: Whether the eye expression is changed at all.
-    technical: eye switch (eyes.enabled)
+    plain: Whether the eyelid is changed at all.
+    technical: eyelid switch (eyes.enabled)
     unit: ''
     proven: null
     limits: null
     step: null
     share: false
     active: true
-  - key: eyes.sigma
+  - key: eyes.sigma_mm
     kind: scalar
-    plain: How much the eye expression score is changed, typically (scores run from 0 = none to 1 = full).
-    technical: eye σ (eyes.sigma)
-    unit: score
+    plain: How far the eyelid is moved up or down, typically.
+    technical: eyelid σ (eyes.sigma_mm)
+    unit: 'mm'
     proven: null
     limits:
     - 0
-    - 0.125
-    step: 0.0025
+    - 2
+    step: 0.05
     share: true
     active: true
-  - key: eyes.truncate
+  - key: eyes.truncate_mm
     kind: scalar
-    plain: The most the eye expression score can ever be changed (scores run from 0 = none to 1 = full).
-    technical: eye truncation (eyes.truncate)
-    unit: score
+    plain: The most the eyelid can ever be moved.
+    technical: eyelid truncation (eyes.truncate_mm)
+    unit: 'mm'
     proven: null
     limits:
-    - 0.005
-    - 0.25
-    step: 0.0025
+    - 0.1
+    - 4
+    step: 0.05
     share: false
     active: true
   - key: cheeks_nose.enabled
     kind: bool
-    plain: Whether the cheek and nose expression is changed at all.
+    plain: Whether the cheek and nose is changed at all.
     technical: cheek and nose switch (cheeks_nose.enabled)
     unit: ''
     proven: null
@@ -647,104 +647,108 @@ face.expression_jitter:
     step: null
     share: false
     active: true
-  - key: cheeks_nose.sigma
+  - key: cheeks_nose.sigma_mm
     kind: scalar
-    plain: How much the cheek and nose expression score is changed, typically (scores run from 0 = none
-      to 1 = full).
-    technical: cheek and nose σ (cheeks_nose.sigma)
-    unit: score
+    plain: How far the cheek and nose is moved up or down, typically.
+    technical: cheek and nose σ (cheeks_nose.sigma_mm)
+    unit: 'mm'
     proven: null
     limits:
     - 0
-    - 0.075
-    step: 0.0025
+    - 2
+    step: 0.05
     share: false
     active: true
-  - key: cheeks_nose.truncate
+  - key: cheeks_nose.truncate_mm
     kind: scalar
-    plain: The most the cheek and nose expression score can ever be changed (scores run from 0 = none
-      to 1 = full).
-    technical: cheek and nose truncation (cheeks_nose.truncate)
-    unit: score
+    plain: The most the cheek and nose can ever be moved.
+    technical: cheek and nose truncation (cheeks_nose.truncate_mm)
+    unit: 'mm'
     proven: null
     limits:
-    - 0.005
-    - 0.15
-    step: 0.0025
+    - 0.1
+    - 4
+    step: 0.05
     share: false
     active: true
-  - key: mouth_jaw.enabled
+  - key: gaze.enabled
     kind: bool
-    plain: Whether the mouth and jaw expression is changed at all.
-    technical: mouth and jaw switch (mouth_jaw.enabled)
+    plain: Whether the direction the eyes look is changed at all.
+    technical: gaze switch (gaze.enabled)
     unit: ''
     proven: null
     limits: null
     step: null
     share: false
     active: true
-  - key: mouth_jaw.sigma
+  - key: gaze.sigma_deg
     kind: scalar
-    plain: How much the mouth and jaw expression score is changed, typically (scores run from 0 = none
-      to 1 = full).
-    technical: mouth and jaw σ (mouth_jaw.sigma)
-    unit: score
+    plain: How far the eyes are turned (left-right and up-down), typically.
+    technical: gaze σ (gaze.sigma_deg)
+    unit: '°'
     proven: null
     limits:
     - 0
-    - 0.075
-    step: 0.0025
+    - 10
+    step: 0.25
     share: false
     active: true
-  - key: mouth_jaw.truncate
+  - key: gaze.truncate_deg
     kind: scalar
-    plain: The most the mouth and jaw expression score can ever be changed (scores run from 0 = none to
-      1 = full).
-    technical: mouth and jaw truncation (mouth_jaw.truncate)
-    unit: score
+    plain: The most the eyes can ever be turned.
+    technical: gaze truncation (gaze.truncate_deg)
+    unit: '°'
     proven: null
     limits:
-    - 0.005
-    - 0.15
-    step: 0.0025
+    - 0.5
+    - 20
+    step: 0.25
     share: false
     active: true
-  - key: frame_noise
-    kind: scalar
-    plain: Extra frame-by-frame flicker added to the expression scores (0 = none).
-    technical: per-frame noise (frame_noise)
-    unit: score
-    proven: null
-    limits:
-    - 0
-    - 0.05
-    step: 0.0025
-    share: false
-    active: true
-  - key: min_face_frames
-    kind: scalar
-    plain: The fewest frames with a visible face a clip needs before its face is changed.
-    technical: min face frames (min_face_frames)
-    unit: frames
-    proven: null
-    limits:
-    - 1
-    - 120
-    step: 1
-    share: false
-    integer: true
-    active: true
-  - key: ridge_alpha
-    kind: scalar
-    plain: How cautious the fit that moves face points to match the expression is (higher = smaller, smoother
-      moves).
-    technical: ridge penalty (ridge_alpha)
+  - key: mouth_jaw.enabled
+    kind: bool
+    plain: Whether the lips are scaled at all.
+    technical: mouth switch (mouth_jaw.enabled)
     unit: ''
     proven: null
+    limits: null
+    step: null
+    share: false
+    active: true
+  - key: mouth_jaw.scale
+    kind: range
+    plain: How much bigger or smaller the lips are made, as a range of scale factors.
+    technical: lip scale (mouth_jaw.scale)
+    unit: '×'
+    proven: null
     limits:
-    - 0.001
-    - 0.1
-    step: 0.001
+    - 0.5
+    - 1.5
+    step: 0.01
+    share: false
+    active: true
+  - key: side_coupling
+    kind: scalar
+    plain: How much the left and right sides of the face change alike (0 = independently, 1 = identically).
+    technical: side coupling (side_coupling)
+    unit: '0–1'
+    proven: null
+    limits:
+    - 0
+    - 1
+    step: 0.05
+    share: false
+    active: true
+  - key: frame_noise_mm
+    kind: scalar
+    plain: Extra frame-by-frame flicker added to the brow, eyelid and cheek moves (0 = none).
+    technical: per-frame noise (frame_noise_mm)
+    unit: 'mm'
+    proven: null
+    limits:
+    - 0
+    - 1
+    step: 0.05
     share: false
     active: true
 temporal.time_warp.uniform:
