@@ -20,6 +20,7 @@ timing rules written here from the draw's numbers, never by calling the entry or
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+from scipy.interpolate import PchipInterpolator
 
 from ..results import CheckResult, Status
 from ..snapshots import PARTS, CheckContext, StepSnapshot, part_points
@@ -92,42 +93,142 @@ def _content_result(name, before, after, after_index, before_index, what) -> Che
 # --------------------------------------------------------------------------- time warp
 
 
-def _expected_length(count: int, draw: Dict[str, Any]) -> Tuple[Optional[int], Optional[str]]:
+def _source_times(
+    count: int, draw: Dict[str, Any], protect_end: float
+) -> Tuple[Optional[np.ndarray], Optional[str]]:
     """
-    Output frames of a warp of `count` frames under `draw`, from the drawn numbers.
+    The source time (in frames) each output frame of a warp should show, from the drawn numbers.
 
-    Mode none: `max(round((count - 1) * duration) + 1, 2)`. Varied: per-interval durations are
-    `1 / rate` for a speed curve through the knot rates, normalised to sum to
-    `duration * (count - 1)`, so the total is that sum whatever the curve (the knot rates must
-    still be positive). Segment: `duration * (1 + (factor - 1) * w)` per interval, `w` ramping
-    0 to 1 over 3 intervals inside the window `[start, start + width]` of the clip. The grid has
-    `max(round(total), 1) + 1` frames.
+    Per-interval output durations (`d[i]` = output frames source interval `i` lasts):
+    mode none has none (a uniform grid `linspace(0, count - 1, n)`); varied is `1 / rate` for a
+    monotone cubic (pchip) through the knot rates at `linspace(0, split, K)` with
+    `split = n * (1 - protect_end)`, evaluated at the interval centres up to `split` and the last
+    knot rate after it, normalised to sum to `duration * n`; segment is
+    `duration * (1 + (factor - 1) * w)` with `w` ramping 0 to 1 over 3 intervals inside the window
+    `[start, start + width]` of the clip. The output grid is `0..max(round(total), 1)` with the
+    last point pinned to `total` (the sum of `d`), mapped back through the cumulative `d`.
     """
     duration = float(draw["duration"])
     mode = draw["mode"]
     if count < 2:
-        return count, None
+        return np.arange(count, dtype=np.float64), None
     n = count - 1
     if mode == "none":
-        return max(int(round(n * duration)) + 1, 2), None
+        length = max(int(round(n * duration)) + 1, 2)
+        return np.linspace(0.0, float(n), length), None
+    centres = np.arange(n) + 0.5
     if mode == "varied":
         rates = np.asarray(draw["knot_rates"], dtype=np.float64)
         if len(rates) < 2 or not np.all(rates > 0):
             return None, "knot rates must be at least two positive numbers"
-        total = float(np.cumsum(np.full(n, duration))[-1])
+        split = n * (1.0 - protect_end)
+        if split <= 0:
+            rate = np.full(n, rates[-1])
+        else:
+            curve = PchipInterpolator(np.linspace(0.0, split, len(rates)), rates)
+            rate = np.where(centres <= split, curve(np.minimum(centres, split)), rates[-1])
+        durations = 1.0 / rate
+        durations = durations * (duration * n / durations.sum())
     elif mode == "segment":
         lo = float(draw["start_frac"]) * n
         hi = (float(draw["start_frac"]) + float(draw["width_frac"])) * n
-        centres = np.arange(n) + 0.5
         weight = np.clip(np.minimum(centres - lo, hi - centres) / _BLEND_FRAMES, 0.0, 1.0)
-        total = float(np.cumsum(duration * (1.0 + (float(draw["factor"]) - 1.0) * weight))[-1])
+        durations = duration * (1.0 + (float(draw["factor"]) - 1.0) * weight)
     else:
         return None, f"unknown mode {mode!r}"
-    return max(int(round(total)), 1) + 1, None
+    cumulative = np.concatenate([[0.0], np.cumsum(durations)])
+    total = float(cumulative[-1])
+    grid = np.arange(max(int(round(total)), 1) + 1, dtype=np.float64)
+    grid[-1] = total
+    return np.interp(grid, cumulative, np.arange(n + 1, dtype=np.float64)), None
+
+
+def _chord_result(name, before, after, after_index, a_index, b_index, weight, what) -> CheckResult:
+    """
+    Each listed `after` frame lies within `|p_b - p_a|` of the chord point `(1-w) p_a + w p_b`.
+
+    Rotations are interpolated by slerp, so a blended point follows an arc, not the chord; the
+    arc stays within the segment length of it. Points valid on all three frames count.
+    """
+    ai, a, b = (np.asarray(v, dtype=int) for v in (after_index, a_index, b_index))
+    w = np.asarray(weight, dtype=np.float64)[:, None, None]
+    worst, compared = 0.0, 0
+    frames = set()
+    for part in PARTS:
+        pb, vb = part_points(before, part, "world")
+        pa, va = part_points(after, part, "world")
+        both = vb[a] & vb[b] & va[ai]
+        chord = (1.0 - w) * pb[a] + w * pb[b]
+        with np.errstate(invalid="ignore"):
+            excess = np.linalg.norm(pa[ai] - chord, axis=-1) - (
+                np.linalg.norm(pb[b] - pb[a], axis=-1) + EXACT_TOL
+            )
+        excess = np.where(both, excess, -np.inf)
+        compared += int(both.sum())
+        if both.any():
+            worst = max(worst, float(excess.max()))
+        for row in np.nonzero((excess > 0).any(axis=1))[0]:
+            frames.add(int(ai[row]))
+    if compared == 0:
+        return _not_evaluated(name, "no valid points on all of the frames")
+    frames = sorted(frames)
+    return CheckResult(
+        name,
+        Status.FAIL if frames else Status.PASS,
+        worst,
+        "m",
+        EXACT_TOL,
+        len(frames),
+        len(ai),
+        f"{what} stray from the chord in {len(frames)} frames" if frames else None,
+        frames,
+    )
+
+
+def _mapping_results(name, before, after, expected: np.ndarray) -> CheckResult:
+    """
+    Output frames agree with the expected source times: integer ones are that source frame
+    (the first and last always are) and the others stay near the chord of their two neighbours.
+    """
+    count = len(before.times_s)
+    nearest = np.rint(expected)
+    is_int = np.abs(expected - nearest) <= TIME_TOL
+    problems = []
+    if np.any(np.diff(expected) <= 0) and count > 1:
+        problems.append("expected source times are not increasing")
+    frames: List[int] = []
+    ints = np.nonzero(is_int)[0]
+    if ints.size:
+        r = _content_result(
+            name, before, after, ints, np.clip(nearest[ints], 0, count - 1), "whole frames"
+        )
+        if r.status == Status.FAIL:
+            problems.append(r.reason)
+            frames += r.frames
+    mid = np.nonzero(~is_int)[0]
+    if mid.size:
+        lo = np.clip(np.floor(expected[mid]).astype(int), 0, count - 2)
+        r = _chord_result(
+            name, before, after, mid, lo, lo + 1, expected[mid] - lo, "blended frames"
+        )
+        if r.status == Status.FAIL:
+            problems.append(r.reason)
+            frames += r.frames
+    return CheckResult(
+        name,
+        Status.FAIL if problems else Status.PASS,
+        None,
+        None,
+        None,
+        len(set(frames)),
+        len(expected),
+        "; ".join(problems) if problems else None,
+        sorted(set(frames)),
+    )
 
 
 def check_time_warp(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
-    names = {k: f"{snapshot.name}.{k}" for k in ("shared_duration", "length", "clock", "endpoints")}
+    names = {k: f"{snapshot.name}.{k}" for k in ("shared_duration", "length", "clock", "mapping")}
     draw = snapshot.draw
     results = []
     if ctx.tier1_draw is None:
@@ -150,11 +251,10 @@ def check_time_warp(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResu
     fps = _fps(snapshot)
     if skip is not None or fps is None:
         reason = "no outputs" if skip is not None else "no frame rate"
-        return results + [
-            _not_evaluated(names[k], reason) for k in ("length", "clock", "endpoints")
-        ]
+        return results + [_not_evaluated(names[k], reason) for k in ("length", "clock", "mapping")]
     count, got = len(before.times_s), len(after.times_s)
-    expected, problem = _expected_length(count, draw)
+    source, problem = _source_times(count, draw, float(ctx.ranges["protect_end"]))
+    expected = None if source is None else len(source)
     if expected is None:
         results.append(CheckResult(names["length"], Status.FAIL, reason=problem))
     else:
@@ -192,14 +292,11 @@ def check_time_warp(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResu
             reason=None if ok else "output times are not times_s[0] + frame / fps",
         )
     )
-    if got < 1 or count < 1:
-        results.append(_not_evaluated(names["endpoints"], "empty clip"))
+    if source is None or got != expected or count < 2:
+        reason = "frame count is wrong" if source is not None else "no source times"
+        results.append(_not_evaluated(names["mapping"], reason))
     else:
-        results.append(
-            _content_result(
-                names["endpoints"], before, after, [0, got - 1], [0, count - 1], "end frames"
-            )
-        )
+        results.append(_mapping_results(names["mapping"], before, after, source))
     return results
 
 
@@ -236,8 +333,32 @@ def _keep_problem(keep: Any, count: int) -> Optional[str]:
     return None
 
 
+def _min_fps_result(name, src: np.ndarray, index: np.ndarray, ctx: CheckContext) -> CheckResult:
+    """
+    Rate mode keeps frames on a grid of `max(target_fps, min_fps)` (capped at the clip's own rate),
+    so the kept frames per second of the clip's time span reach `min(min_fps, source rate)`.
+    """
+    span = float(src[-1] - src[0]) if len(src) > 1 else 0.0
+    if len(src) < 2 or span <= 0:
+        return _not_evaluated(name, "clip has a single frame or no time span")
+    floor = min(float(ctx.ranges["min_fps"]), len(src) / span)
+    rate = len(index) / span
+    bad = rate < floor - TIME_TOL
+    return CheckResult(
+        name,
+        Status.FAIL if bad else Status.PASS,
+        rate,
+        "fps",
+        floor,
+        reason=f"effective rate {rate:.3g} fps is under {floor:.3g} fps" if bad else None,
+    )
+
+
 def check_frame_drop(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
-    names = {k: f"{snapshot.name}.{k}" for k in ("keep", "max_gap", "times", "frames")}
+    names = {
+        k: f"{snapshot.name}.{k}"
+        for k in ("keep", "max_gap", "min_fps", "times", "frames", "fill_between")
+    }
     before, after, skip = _outputs(snapshot, names["keep"])
     if skip is not None:
         return [_not_evaluated(n, skip.reason) for n in names.values()]
@@ -272,13 +393,16 @@ def check_frame_drop(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckRes
             int(long.size),
             int(steps.size),
             (
-                f"{long.size} gaps over {max_gap * 1000:g} ms, first after kept frame {int(index[long[0]])}"
+                f"{long.size} gaps over {max_gap * 1000:g} ms, "
+                f"first after kept frame {int(index[long[0]])}"
                 if long.size
                 else None
             ),
             [int(index[i]) for i in long],
         )
     )
+    if draw.get("mode") == "rate":
+        results.append(_min_fps_result(names["min_fps"], src, index, ctx))
     # output length and times by fill mode
     if keep is None:
         expect_times, expect_len = src, count
@@ -326,6 +450,23 @@ def check_frame_drop(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckRes
     )
     what = "kept frames" if keep is not None and fill == "interpolate" else "frames"
     results.append(_content_result(names["frames"], before, after, after_index, before_index, what))
+    if keep is not None and fill == "interpolate":
+        filled = np.setdiff1d(np.arange(count), index)
+        if filled.size:
+            a = index[np.searchsorted(index, filled, side="right") - 1]
+            b = index[np.searchsorted(index, filled, side="left")]
+            results.append(
+                _chord_result(
+                    names["fill_between"],
+                    before,
+                    after,
+                    filled,
+                    a,
+                    b,
+                    (filled - a) / (b - a),
+                    "filled frames",
+                )
+            )
     return results
 
 
@@ -420,6 +561,10 @@ def check_hand_dropout(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckR
         diff = np.where(both, np.abs(pa - pb).max(axis=-1), 0.0)
         compared += int(both.sum())
         moved_frames.update(int(t) for t in np.nonzero((diff > EXACT_TOL).any(axis=1))[0])
+        # a NaN appearing outside the runs (even with hand_valid still true) is a change too
+        nan_new = np.isnan(pa).any(axis=-1) & ~np.isnan(pb).any(axis=-1) & keep_rows[:, None]
+        moved_frames.update(int(t) for t in np.nonzero(nan_new.any(axis=1))[0])
+        compared += int((~np.isnan(pb).any(axis=-1) & keep_rows[:, None]).sum()) - int(both.sum())
     if compared == 0:
         results.append(_not_evaluated(names["outside"], "no valid hand points outside the runs"))
     else:

@@ -175,3 +175,110 @@ def test_hand_dropout_after_frame_drop():
     # a run addressed by original-clip frame numbers runs past the shorter clip
     bad = _with_draw(snapshot, runs=[[0, frames, 1]])
     assert _own(bad, ctx)["runs"].status == Status.FAIL
+
+
+# ----------------------------------------------------------------------- fix round 1
+
+VARIED = {"knot_rates": [0.7, 1.2, 0.8, 1.4]}
+
+
+@requires_smplx
+def test_time_warp_varied_wrong_rates():
+    """Length is right (the rates are normalised away) but the mapping is not."""
+    snapshot, ctx = make_snapshot(
+        "temporal.time_warp", ranges_overrides=_modes(varied=1), draw_overrides=VARIED
+    )
+    own = checks.CHECKS[snapshot.name].check(snapshot, ctx)
+    assert all(r.status == Status.PASS for r in own), own
+    bad = _with_draw(snapshot, knot_rates=VARIED["knot_rates"][::-1])
+    own = _own(bad, ctx)
+    assert own["length"].status == Status.PASS
+    assert own["mapping"].status == Status.FAIL
+
+
+@requires_smplx
+def test_time_warp_segment_wrong_factor():
+    draw = {"factor": 1.6, "start_frac": 0.2, "width_frac": 0.4}
+    snapshot, ctx = make_snapshot(
+        "temporal.time_warp", ranges_overrides=_modes(segment=1), draw_overrides=draw
+    )
+    own = _own(_with_draw(snapshot, factor=0.7), ctx)  # a different total: the length is off
+    assert own["length"].status == Status.FAIL
+    own = _own(_with_draw(snapshot, start_frac=0.5), ctx)  # same total, window elsewhere
+    assert own["length"].status == Status.PASS
+    assert own["mapping"].status == Status.FAIL
+
+
+@requires_smplx
+def test_time_warp_right_length_wrong_mapping():
+    snapshot, ctx = make_snapshot(
+        "temporal.time_warp", ranges_overrides=_modes(varied=1), draw_overrides=VARIED
+    )
+    pose = snapshot.after_outputs.pose_world.copy()
+    pose[1:-1] = pose[1:-1][::-1]
+    bad = dataclasses.replace(
+        snapshot, after_outputs=dataclasses.replace(snapshot.after_outputs, pose_world=pose)
+    )
+    own = _own(bad, ctx)
+    assert own["length"].status == Status.PASS
+    assert own["mapping"].status == Status.FAIL
+
+
+@requires_smplx
+def test_frame_drop_min_fps():
+    snapshot, ctx = make_snapshot("temporal.frame_drop", ranges_overrides=FRAME_DROPS[3])
+    assert _own(snapshot, ctx)["min_fps"].status == Status.PASS
+    bad = _with_draw(snapshot, keep=[0, snapshot.before.frames - 1])  # 2 frames in a second
+    assert _own(bad, ctx)["min_fps"].status == Status.FAIL
+
+
+@requires_smplx
+def test_frame_drop_min_fps_single_frame():
+    from kinetic_augment.validation.checks import timing
+
+    ctx = make_snapshot("temporal.frame_drop", ranges_overrides=FRAME_DROPS[3])[1]
+    result = timing._min_fps_result("x", np.array([0.0]), np.array([0]), ctx)
+    assert result.status == Status.NOT_EVALUATED
+
+
+def _filled(snapshot):
+    keep = set(snapshot.draw["keep"])
+    return next(i for i in range(len(snapshot.after_outputs.times_s)) if i not in keep)
+
+
+@requires_smplx
+def test_frame_drop_interpolate_bad_filler():
+    snapshot, ctx = make_snapshot("temporal.frame_drop", ranges_overrides=FRAME_DROPS[2])
+    assert _own(snapshot, ctx)["fill_between"].status == Status.PASS
+    pose = snapshot.after_outputs.pose_world.copy()
+    pose[_filled(snapshot)] += 0.5
+    bad = dataclasses.replace(
+        snapshot, after_outputs=dataclasses.replace(snapshot.after_outputs, pose_world=pose)
+    )
+    assert _own(bad, ctx)["fill_between"].status == Status.FAIL
+
+
+@requires_smplx
+def test_frame_drop_hold_bad_filler():
+    snapshot, ctx = make_snapshot("temporal.frame_drop", ranges_overrides=FRAME_DROPS[1])
+    pose = snapshot.after_outputs.pose_world.copy()
+    pose[_filled(snapshot)] += 0.01
+    bad = dataclasses.replace(
+        snapshot, after_outputs=dataclasses.replace(snapshot.after_outputs, pose_world=pose)
+    )
+    assert _own(bad, ctx)["frames"].status == Status.FAIL
+
+
+@requires_smplx
+def test_hand_dropout_nan_outside_runs():
+    snapshot, ctx = make_snapshot("temporal.hand_dropout", ranges_overrides=DROPOUT)
+    covered = np.zeros_like(snapshot.after_outputs.hand_valid)
+    for hand, start, length in snapshot.draw["runs"]:
+        covered[start : start + length, hand] = True
+    frame, hand = (int(v) for v in np.argwhere(snapshot.after_outputs.hand_valid & ~covered)[0])
+    world = snapshot.after_outputs.hands_world.copy()
+    world[frame, hand, 3] = np.nan  # hand_valid stays true
+    bad = dataclasses.replace(
+        snapshot, after_outputs=dataclasses.replace(snapshot.after_outputs, hands_world=world)
+    )
+    assert _own(bad, ctx)["outside"].status == Status.FAIL
