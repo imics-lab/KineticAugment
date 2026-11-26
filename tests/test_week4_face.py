@@ -253,6 +253,24 @@ def test_gaze_rotates_only_iris_and_keeps_eyeball_distance():
         assert np.allclose(d_old, d_new, atol=1e-9)
 
 
+def test_gaze_direction_matches_scores():
+    aug = ExpressionJitter()
+    clip = _clip()
+    geo = face_geometry(clip.face_local, clip.face_valid)
+
+    def move(**kw):
+        out = aug.apply(clip, _draw(aug, **kw), None)
+        shift = out.face_local[0, 468:473].mean(0) - clip.face_local[0, 468:473].mean(0)
+        return shift
+
+    up = move(pitch=5.0)
+    assert up @ geo.y > 0 and abs(up @ geo.y) > 5 * abs(up @ geo.x)
+    assert move(pitch=-5.0) @ geo.y < 0
+    right = move(yaw=5.0)
+    assert right @ geo.x > 0 and abs(right @ geo.x) > 5 * abs(right @ geo.y)
+    assert move(yaw=-5.0) @ geo.x < 0
+
+
 def test_gaze_scores():
     aug = ExpressionJitter()
     clip = _clip()

@@ -218,7 +218,9 @@ class ExpressionJitter(ClipAugmentation):
         draw: Dict[str, Any] = {}
         for group in _MM_GROUPS:
             g = self.ranges[group]
-            z = rng.normal(size=3)  # always drawn, so the stream does not depend on enabled
+            z = rng.normal(
+                size=3
+            )  # always drawn: the mm groups' values do not depend on which groups are enabled
             if bool(g["enabled"]):
                 sigma, limit = float(g["sigma_mm"]), float(g["truncate_mm"])
                 offs = [
@@ -301,7 +303,11 @@ class ExpressionJitter(ClipAugmentation):
         gaze = draw["gaze_deg"]
         yaw, pitch = float(gaze["yaw"]), float(gaze["pitch"])
         if yaw != 0.0 or pitch != 0.0:
-            rot = _rotation(geo.x, np.radians(pitch)) @ _rotation(geo.y, np.radians(yaw))
+            # axes chosen so +pitch turns the gaze (z) towards +y (up) and +yaw towards +x,
+            # whatever the handedness of (x, y, z)
+            rot = _rotation(np.cross(geo.z, geo.y), np.radians(pitch)) @ _rotation(
+                np.cross(geo.z, geo.x) / np.linalg.norm(np.cross(geo.z, geo.x)), np.radians(yaw)
+            )
             for s in range(2):
                 idx = geo.iris[s]
                 if not len(idx):
