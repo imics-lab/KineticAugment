@@ -18,12 +18,15 @@ from kinetic_augment.generation.frames import (
     hand_clip_with_frames,
     split_by_signer,
 )
+from kinetic_augment.generation.loop import LoopResult, run_loop
+from kinetic_augment.generation.metrics import motion_jitter, summarize
 
 __all__ = [
     "BODY_JOINTS",
     "CHECKED_JOINTS",
     "Frame",
     "HAND_JOINTS",
+    "LoopResult",
     "ROOT",
     "SPEED_JOINTS",
     "WRISTS",
@@ -31,7 +34,10 @@ __all__ = [
     "compose",
     "frames_from_hand_clip",
     "hand_clip_with_frames",
+    "motion_jitter",
     "relative_angle",
+    "run_loop",
     "split_by_signer",
+    "summarize",
     "swing_twist",
 ]

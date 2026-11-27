@@ -10,4 +10,6 @@
 | `fixers.py` | Fixer A (`ProjectClampFixer`: clamp angles, cap speed, project through SMPL-X) and Phase 2 stubs `ResampleFixer`, `GuidedFixer` |
 | `frames.py` | `Frame` type, `HandClip` <-> frames conversion and the signer-disjoint split |
 | `standin.py` | Stand-in generator: replays a real clip and injects known damage (`StandInGenerator`, `apply_damage`, `Damage`, `Proposal`) |
+| `loop.py` | `run_loop` (teacher and free mode) and `LoopResult`: propose, fit, check, fix, refit, log |
+| `metrics.py` | `summarize` (recall, precision, fp_rate, MPJPE, re-pass rate) and `motion_jitter` |
 | `index.md` | This index |
