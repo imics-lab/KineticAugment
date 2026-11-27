@@ -260,7 +260,8 @@ fingers.joint_coupled_noise:
   - the timing
   proven: No published range
   used: Typical change 3.75° per joint, at most 7.5° (σ 3.75°, ≤ 7.5°; an estimate of 3° and 6°, widened
-    by a quarter)
+    by a quarter); the fingertip joint follows 0.75 of the middle joint (0.57 for the pinky); a draw that
+    would change the handshape is redrawn weaker, up to 5 times
   note: 'The change is a few degrees per joint: use the hand views to see it.'
   extreme: true
   knobs:
@@ -365,7 +366,8 @@ fingers.handshape_jitter:
   proven: No published range; GISLR's “finger-tree rotate” gives no angle [T]
   used: Typical bend change 10° (at most 20°) for the non-defining fingers and 3° (at most 6°) for the
     defining fingers, kept 10° short of the open/curved/closed boundaries; sideways spread 6° and 4°;
-    thumb 10° open (5° twist) or 3° closed, at most twice those
+    thumb 10° open (5° twist) or 3° closed, at most twice those. Drift (drift_fraction) is 0 by default
+    and 0.5 in the ambitious profile; up to 5 weaker redraws (max_redraws), 5° margin from the handshape classes
   extreme: false
   knobs:
   - key: nonselected_flexion_sigma_deg
@@ -749,6 +751,144 @@ face.expression_jitter:
     - 0
     - 1
     step: 0.05
+    share: false
+    active: true
+face.blinks:
+  title: Blinks
+  does: 'Adds 0 to 2 blinks to the clip: the upper eyelids close onto the lower lids and open again, with the
+    eyelid blink scores (blendshapes) updated to match. The number, the timing and the length of each blink
+    are drawn once per clip, and blinks keep a minimum gap.'
+  changes:
+  - the upper eyelid points and the eye-blink scores, for 100–300 ms at a time
+  keeps:
+  - the brows, mouth, gaze, head and the rest of the face
+  - the body, hands and timing
+  proven: No published range; blink length and rate come from the evidence report
+  used: 0 to 2 blinks per clip, each 100–300 ms long, at least 300 ms apart
+  note: 'The blink is quick: step through the face view to see the eyelids close.'
+  extreme: false
+  knobs:
+  - key: count
+    kind: range
+    plain: How many blinks are added, as a range of whole numbers.
+    technical: blink count (count)
+    unit: 'blinks'
+    proven: null
+    limits:
+    - 0
+    - 6
+    step: 1
+    share: true
+    integer: true
+    active: true
+  - key: duration_ms
+    kind: range
+    plain: How long one blink lasts, as a range of milliseconds.
+    technical: blink length (duration_ms)
+    unit: 'ms'
+    proven: null
+    limits:
+    - 50
+    - 500
+    step: 10
+    share: true
+    active: true
+  - key: min_gap_ms
+    kind: scalar
+    plain: The shortest time allowed between two blinks.
+    technical: minimum gap (min_gap_ms)
+    unit: 'ms'
+    proven: null
+    limits:
+    - 0
+    - 1000
+    step: 50
+    share: false
+    active: true
+face.head_pose:
+  title: Head turn
+  does: 'Turns the head a little, the same for the whole clip: left or right (yaw), up or down (pitch) and tilt
+    (roll). The face rides on the head, so it turns with it.'
+  changes:
+  - the head's direction, by a few degrees
+  keeps:
+  - the body, arms, hands and timing
+  - the face's own shape and expression
+  proven: No published range; bounds follow the evidence report
+  used: Typical turn 2.5° for yaw and pitch, at most 5°; roll 1.5°, at most 3° (σ, the typical size of a change)
+  note: 'The change is a few degrees: use the face view to see it.'
+  extreme: false
+  knobs:
+  - key: yaw_sigma_deg
+    kind: scalar
+    plain: How far the head is turned (yaw), typically.
+    technical: yaw σ (yaw_sigma_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0
+    - 6
+    step: 0.25
+    share: true
+    active: true
+  - key: yaw_truncate_deg
+    kind: scalar
+    plain: The most the head can ever be turned (yaw).
+    technical: yaw truncation (yaw_truncate_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0.25
+    - 12
+    step: 0.25
+    share: false
+    active: true
+  - key: pitch_sigma_deg
+    kind: scalar
+    plain: How far the head is turned (pitch), typically.
+    technical: pitch σ (pitch_sigma_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0
+    - 6
+    step: 0.25
+    share: false
+    active: true
+  - key: pitch_truncate_deg
+    kind: scalar
+    plain: The most the head can ever be turned (pitch).
+    technical: pitch truncation (pitch_truncate_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0.25
+    - 12
+    step: 0.25
+    share: false
+    active: true
+  - key: roll_sigma_deg
+    kind: scalar
+    plain: How far the head is turned (roll), typically.
+    technical: roll σ (roll_sigma_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0
+    - 6
+    step: 0.25
+    share: false
+    active: true
+  - key: roll_truncate_deg
+    kind: scalar
+    plain: The most the head can ever be turned (roll).
+    technical: roll truncation (roll_truncate_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0.25
+    - 12
+    step: 0.25
     share: false
     active: true
 temporal.time_warp.uniform:
@@ -1237,6 +1377,57 @@ temporal.hand_dropout:
     proven:
     - 1
     - 8
+    limits:
+    - 1
+    - 20
+    step: 1
+    share: false
+    integer: true
+    active: true
+temporal.face_dropout:
+  title: Face goes missing
+  does: 'Removes the face for short runs of frames, as when the tracker (MediaPipe) loses it. A run starts with a
+    set chance at each frame, lasts 3 frames on average and at most 10.'
+  changes:
+  - 'the face in the dropped frames: the tracker loses it (its values are missing and marked invalid)'
+  keeps:
+  - the body and hands
+  - every other frame
+  - the timing
+  proven: No published range; the start chance and run length come from the evidence report
+  used: Runs of 1–10 frames, starting with a chance of 0–0.03 per frame
+  extreme: false
+  knobs:
+  - key: start_rate
+    kind: range
+    plain: How likely the face is to go missing at any frame, as a range of chances per frame.
+    technical: start rate (start_rate)
+    unit: 'per frame'
+    proven: null
+    limits:
+    - 0
+    - 0.1
+    step: 0.005
+    share: true
+    active: true
+  - key: run_length_mean
+    kind: scalar
+    plain: How many frames a missing face stays missing, on average.
+    technical: mean run length (run_length_mean)
+    unit: 'frames'
+    proven: null
+    limits:
+    - 1
+    - 6
+    step: 0.1
+    share: false
+    active: true
+  - key: max_run_frames
+    kind: scalar
+    plain: The longest the face can stay missing.
+    technical: max run (max_run_frames)
+    unit: 'frames'
+    proven: null
     limits:
     - 1
     - 20

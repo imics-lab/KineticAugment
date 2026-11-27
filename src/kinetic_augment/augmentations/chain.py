@@ -45,7 +45,9 @@ ORDER: Tuple[str, ...] = (
     "body.limb_length_scaling",
     "body.movement_size",
     "body.location_jitter",
+    "face.head_pose",
     "face.expression_jitter",
+    "face.blinks",
     "scene.mirror",
     "scene.view",
     "scene.scale",
@@ -53,6 +55,7 @@ ORDER: Tuple[str, ...] = (
     "temporal.time_warp",
     "temporal.frame_drop",
     "temporal.hand_dropout",
+    "temporal.face_dropout",
 )
 
 _LEFT_SHOULDER, _RIGHT_SHOULDER = 11, 12

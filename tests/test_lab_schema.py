@@ -48,7 +48,7 @@ def _entries():
 
 def test_every_lab_entry_has_knobs():
     assert sorted(load_knobs()) == sorted(LAB_IDS)
-    assert len(LAB_IDS) == 17
+    assert len(LAB_IDS) == 20
     assert sorted(_entries()) == sorted(LAB_IDS)
 
 

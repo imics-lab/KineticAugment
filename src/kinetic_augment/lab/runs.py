@@ -68,6 +68,21 @@ RUNS: Dict[str, Run] = {
         "(σ 4°) once per clip, scores updated to match; mouth and jaw stay off",
         "face.expression_jitter",
     ),
+    "face.blinks": Run(
+        "face",
+        "blinks",
+        "0–2 blinks of 100–300 ms inserted: the upper eyelids close onto the lower lids and open "
+        "again, blink scores updated to match",
+        "face.blinks",
+        overrides={"count": [2, 2]},
+        note="This demo always adds two blinks (count 2), so that they show.",
+    ),
+    "face.head_pose": Run(
+        "face",
+        "head turn",
+        "the head turned once per clip: yaw and pitch σ 2.5° (≤ 5°), roll σ 1.5° (≤ 3°)",
+        "face.head_pose",
+    ),
     "temporal.time_warp.uniform": Run(
         "temporal",
         "time warp: uniform",
@@ -114,6 +129,15 @@ RUNS: Dict[str, Run] = {
         "temporal.hand_dropout",
         overrides={"start_rate": [0.05, 0.05]},
         note="This demo uses the top of the start-rate range (0.05), so that a run shows.",
+    ),
+    "temporal.face_dropout": Run(
+        "temporal",
+        "face dropout",
+        "runs of 1–10 frames where the face goes missing, as when MediaPipe loses it; start rate "
+        "0–0.03 per frame",
+        "temporal.face_dropout",
+        overrides={"start_rate": [0.03, 0.03]},
+        note="This demo uses the top of the start-rate range (0.03), so that a run shows.",
     ),
     "scene.mirror": Run(
         "scene",

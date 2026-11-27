@@ -104,4 +104,6 @@ def lowpass_noise(
     noise = rng.normal(size=(frames + 2 * pad, cols))
     _, h = freqz(b, a, worN=4096)
     gain = float(np.sqrt(np.mean(np.abs(h) ** 4)))
-    return filtfilt(b, a, noise, axis=0)[pad : pad + frames] / gain
+    out = filtfilt(b, a, noise, axis=0)[pad : pad + frames] / gain
+    # filtfilt differs by an ulp between runs; rounding keeps the draw reproducible
+    return np.round(out, 10)
