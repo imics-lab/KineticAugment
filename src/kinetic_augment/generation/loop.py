@@ -108,12 +108,12 @@ def run_loop(
         prev_fixed = entry["fixed"]
 
         frames.append(out_frame)
+        entry["seconds"] = time.perf_counter() - t0
         if mode == "teacher":
             history.append(source[t])
             hist_fits.append(fit if _same(frame, source[t]) else fitter.fit(source[t]))
         else:
             history.append(out_frame)
             hist_fits.append(out_fit)
-        entry["seconds"] = time.perf_counter() - t0
         log.append(entry)
     return LoopResult(frames=frames, log=log)

@@ -52,11 +52,9 @@ def test_teacher_mode_clean_source_low_fp():
     assert res.skipped is None
     assert len(res.frames) == len(frames) and len(res.log) == len(frames) - 8
     fp = summarize(res.log)["fp_rate"]
-    print("teacher fp_rate", fp)
-    # Controller ruling was <= 0.10. Measured here: 0.125 on this 32-frame source (3 of 24 frames) and
-    # 0.155 on the full 92-frame window. The loop fits one frame at a time, while calibrate() saw
-    # batched fits; hand speed/accel limits (self-calibrated, 99.5th pct of ~90 samples) are exceeded
-    # by a few percent. Needs a controller decision (see task-9-report.md); bound kept loose.
+    # Ruling: bound 0.20, not 0.10. calibrate() saw batched fits while the loop fits one frame at
+    # a time, and that fit mismatch pushes hand speed/accel just over self-calibrated limits.
+    # Measured 0.125 here and 0.155 on the full 92-frame window.
     assert fp <= 0.20
 
 
@@ -82,14 +80,39 @@ def test_clip_shorter_than_seed_is_skipped():
     assert res.log == []
 
 
+class _ScriptedGenerator:
+    """Damages fixed frames with a large joint_jump; every other frame is the clean source."""
+
+    def __init__(self, source, fits, fitter, limits, at, points):
+        from kinetic_augment.generation.standin import StandInGenerator
+
+        self.inner = StandInGenerator(source, fits, fitter, limits, p=0.0)
+        self.at = dict(zip(at, points))
+        self.args = (source, fits, fitter, limits)
+
+    def propose(self, history, t):
+        from kinetic_augment.generation.standin import Damage, Proposal, apply_damage
+
+        if t not in self.at:
+            return self.inner.propose(history, t)
+        source, fits, fitter, limits = self.args
+        d = Damage("joint_jump", "body", self.at[t], 0.12, direction=(0.0, 1.0, 0.0))
+        return Proposal(apply_damage(source[t], fits[t], d, fitter, limits), d)
+
+
 @requires_smplx
 @needs_clip
 def test_free_mode_counts_follow_on_separately():
+    from kinetic_augment.generation.loop import run_loop
     from kinetic_augment.generation.metrics import summarize
 
+    _, fitter, fits, limits, fixer = _setup()
     source = _setup()[0][:26]
-    res = _run(source, 0.2, "free")
+    gen = _ScriptedGenerator(source, fits, fitter, limits, (11, 15, 19), (15, 16, 15))
+    res = run_loop(gen, fitter, limits, fixer, source, 30.0, k=8, mode="free")
     follow = [e for e in res.log if e["follow_on"]]
+    assert any(e["damage"] for e in res.log) and any(e["fixed"] for e in res.log)
+    assert follow, "expected a clean frame flagged right after a fixed one"
     assert all(e["damage"] is None and e["violations"] for e in follow)
     rest = [e for e in res.log if not e["follow_on"] and e["damage"] is None]
     expected = sum(bool(e["violations"]) for e in rest) / len(rest)

@@ -21,9 +21,11 @@ def _ratio(num: int, den: int) -> float:
 
 def summarize(logs: List[dict]) -> dict:
     """Aggregate per-frame loop logs (see ``run_loop``) into recall, precision and friends."""
-    damaged = [e for e in logs if e["damage"] is not None]
-    flagged = [e for e in logs if e["violations"]]
-    not_follow = [e for e in logs if not e.get("follow_on")]
+    # Unchecked frames could not be checked at all: they stay out of recall, precision and
+    # fp_rate (reported through unchecked_count) but still count for mpjpe and timing.
+    checked = [e for e in logs if not e["unchecked"]]
+    damaged = [e for e in checked if e["damage"] is not None]
+    not_follow = [e for e in checked if not e.get("follow_on")]
 
     recall: Dict[str, Dict[float, float]] = {}
     for kind in sorted({e["damage"]["kind"] for e in damaged}):
