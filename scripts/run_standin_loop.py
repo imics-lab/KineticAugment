@@ -28,6 +28,13 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from kinetic_augment.body_model.hand_observations import load_hand_clip  # noqa: E402
+from kinetic_augment.generation.frames import (  # noqa: E402
+    frames_from_hand_clip,
+    hand_clip_with_frames,
+)
+from kinetic_augment.generation.metrics import motion_jitter, summarize  # noqa: E402
+
 
 def pick_clips(ids: List[str], max_clips: Optional[int], seed: int) -> List[str]:
     """Sorted ids; with `max_clips`, the first N after a seeded shuffle of the sorted ids."""
@@ -71,47 +78,96 @@ def _clean(obj):
     return obj
 
 
+def _num(x) -> Optional[float]:
+    """`x` as a float, or None when missing or not finite."""
+    return float(x) if isinstance(x, (int, float)) and math.isfinite(x) else None
+
+
 def target_flags(summary: dict) -> dict:
-    """Phase 1 targets for one mode's pooled summary."""
-    recall = summary["recall"]
-    fp = summary["fp_rate"]
-    top = {k: v[max(v)] for k, v in recall.items() if v}
-    mp = summary["mpjpe"]
+    """Phase 1 targets for one mode's pooled summary; None means "not measured"."""
+    from kinetic_augment.generation.standin import MAGNITUDES
+
+    fp = _num(summary.get("fp_rate"))
+    recall, mpjpe = summary.get("recall", {}), summary.get("mpjpe", {})
+    top, mp = {}, {}
+    for kind, mags in MAGNITUDES.items():
+        mag = max(mags)
+        r = _num(recall.get(kind, {}).get(mag))
+        top[kind] = {"magnitude": mag, "value": r, "ge_0.90": None if r is None else r >= 0.90}
+        m = mpjpe.get(kind, {})
+        before, after = _num(m.get("before")), _num(m.get("after"))
+        mp[kind] = None if before is None or after is None else after < before
     return {
-        "fp_rate_le_0.01": bool(fp <= 0.01) if fp == fp else None,
-        "recall_at_largest_magnitude": {
-            k: {"value": r, "ge_0.90": bool(r >= 0.90) if r == r else None} for k, r in top.items()
-        },
-        "mpjpe_after_lt_before": {
-            k: bool(m["after"] < m["before"]) if m["after"] == m["after"] else None
-            for k, m in mp.items()
-        },
+        "fp_rate_le_0.01": None if fp is None else fp <= 0.01,
+        "recall_at_largest_magnitude": top,
+        "mpjpe_after_lt_before": mp,
     }
 
 
-def _report(args, modes, clips_run, skipped, state, fit_seconds, n_fit_frames) -> dict:
-    from kinetic_augment.generation.metrics import summarize
+def _new_state(modes) -> dict:
+    return {m: {"logs": [], "jitter": [], "per_clip": {}, "clips": []} for m in modes}
 
+
+def _report(args, modes, skipped, state, fit_spf) -> dict:
     report: Dict = {
         "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
-        "clips_run": clips_run,
         "clips_skipped": skipped,
-        "fit_seconds_per_frame": fit_seconds / n_fit_frames if n_fit_frames else None,
+        "fit_seconds_per_frame": fit_spf,
+        "jitter_weighting": "per-clip mean",
     }
     for mode in modes:
         st = state[mode]
-        pooled = summarize(st["logs"]) if st["logs"] else None
-        jit = [j for j in st["jitter"] if j == j]
-        report[mode] = None if pooled is None else dict(pooled)
-        if pooled is not None:
-            report[mode]["seconds_per_frame"] = pooled["seconds_per_frame"]
-            report[mode]["motion_jitter"] = {
-                "output_mean": float(np.mean([a for a, _ in jit])) if jit else None,
-                "source_mean": float(np.mean([b for _, b in jit])) if jit else None,
-            }
-            report[mode]["per_clip"] = st["per_clip"]
-            report[mode]["targets"] = target_flags(pooled)
+        if not st["logs"]:
+            report[mode] = None
+            continue
+        pooled = summarize(st["logs"])
+        jit = [(a, b) for a, b in st["jitter"] if math.isfinite(a) and math.isfinite(b)]
+        report[mode] = dict(pooled)
+        report[mode]["clips_run"] = list(st["clips"])
+        report[mode]["motion_jitter"] = {
+            "output_mean": float(np.mean([a for a, _ in jit])) if jit else None,
+            "source_mean": float(np.mean([b for _, b in jit])) if jit else None,
+            "clips": len(jit),
+        }
+        report[mode]["per_clip"] = st["per_clip"]
+        report[mode]["targets"] = target_flags(pooled)
     return _clean(report)
+
+
+def _write_report(path: Path, report: dict) -> None:
+    path.write_text(json.dumps(report, indent=2, allow_nan=False))
+
+
+def rebuild_report(args, modes) -> None:
+    """Recompute standin_report.json from the logs and outputs already in --out (no refit)."""
+    state = _new_state(modes)
+    for mode in modes:
+        suffix = f"_{mode}_log.json"
+        ids = sorted(p.name[: -len(suffix)] for p in args.out.glob(f"*{suffix}"))
+        if args.clips is not None:
+            ids = [c for c in ids if c in args.clips]
+        for cid in ids:
+            log = json.loads((args.out / f"{cid}{suffix}").read_text())
+            out = load_hand_clip(args.out / f"{cid}_{mode}_hands.npz")
+            out_frames = frames_from_hand_clip(out)
+            src_frames = frames_from_hand_clip(load_hand_clip(args.cache / f"{cid}_hands.npz"))
+            start = 0
+            if args.max_frames is not None:
+                start = next((t for t, f in enumerate(src_frames) if f.hand_valid.any()), 0)
+            src_frames = src_frames[start : start + len(out_frames)]
+            fps = float(out.fps)
+            st = state[mode]
+            st["logs"].extend(log)
+            st["jitter"].append((motion_jitter(out_frames, fps), motion_jitter(src_frames, fps)))
+            st["per_clip"][cid] = summarize(log)
+            st["clips"].append(cid)
+    report_path = args.out / "standin_report.json"
+    old = json.loads(report_path.read_text()) if report_path.exists() else {}
+    report = _report(
+        args, modes, old.get("clips_skipped", {}), state, old.get("fit_seconds_per_frame")
+    )
+    _write_report(report_path, report)
+    print(f"Rebuilt {report_path}", flush=True)
 
 
 def main(argv=None) -> None:
@@ -130,31 +186,45 @@ def main(argv=None) -> None:
         "--max-frames", type=int, default=None, help="start at the first hand frame, keep N frames"
     )
     ap.add_argument("--model-dir", default="models")
+    ap.add_argument(
+        "--rebuild-report",
+        action="store_true",
+        help="recompute standin_report.json from the logs and outputs in --out, without refitting",
+    )
     args = ap.parse_args(argv)
+    modes = ["teacher", "free"] if args.mode == "both" else [args.mode]
 
-    from kinetic_augment.body_model.hand_observations import load_hand_clip, save_hand_clip
+    if args.rebuild_report:
+        rebuild_report(args, modes)
+        return
+
+    from kinetic_augment.body_model.hand_observations import save_hand_clip
     from kinetic_augment.body_model.skeleton import SMPLXSkeleton
     from kinetic_augment.generation.checks import load_limits
     from kinetic_augment.generation.fitting import FrameFitter
     from kinetic_augment.generation.fixers import ProjectClampFixer
-    from kinetic_augment.generation.frames import frames_from_hand_clip, hand_clip_with_frames
     from kinetic_augment.generation.loop import run_loop
-    from kinetic_augment.generation.metrics import motion_jitter, summarize
     from kinetic_augment.generation.standin import StandInGenerator
 
     limits = load_limits(args.limits)
     ids = args.clips
     if ids is None:
-        ids = held_out_clip_ids(args.cache, args.csv, limits.meta.get("held_out_signers", []))
+        signers = limits.meta.get("held_out_signers")
+        if not signers:
+            raise SystemExit(f"{args.limits} has no meta.held_out_signers; pass --clips")
+        ids = held_out_clip_ids(args.cache, args.csv, signers)
     ids = pick_clips(ids, args.max_clips, args.seed)
-    modes = ["teacher", "free"] if args.mode == "both" else [args.mode]
     args.out.mkdir(parents=True, exist_ok=True)
     print(f"{len(ids)} clips, modes {modes}", flush=True)
 
     skeleton = SMPLXSkeleton(args.model_dir)
-    state = {m: {"logs": [], "jitter": [], "per_clip": {}} for m in modes}
-    clips_run, skipped, fit_seconds, n_fit_frames = [], {}, 0.0, 0
+    state = _new_state(modes)
+    skipped, fit_seconds, n_fit_frames = {}, 0.0, 0
     report_path = args.out / "standin_report.json"
+
+    def _fresh_report():
+        fit_spf = fit_seconds / n_fit_frames if n_fit_frames else None
+        return _report(args, modes, skipped, state, fit_spf)
 
     for i, cid in enumerate(ids, 1):
         try:
@@ -193,20 +263,17 @@ def main(argv=None) -> None:
                     (motion_jitter(res.frames, fps), motion_jitter(frames, fps))
                 )
                 state[mode]["per_clip"][cid] = summarize(res.log)
+                state[mode]["clips"].append(cid)
                 print(
                     f"[{i}/{len(ids)}] {cid} {mode}: {len(frames)} frames, {took:.1f} s",
                     flush=True,
                 )
-            if cid not in skipped:
-                clips_run.append(cid)
         except Exception as exc:  # one bad clip must not end a long run
             skipped[cid] = f"{type(exc).__name__}: {exc}"
             print(f"[{i}/{len(ids)}] {cid}: FAILED {skipped[cid]}", flush=True)
-        report = _report(args, modes, clips_run, skipped, state, fit_seconds, n_fit_frames)
-        report_path.write_text(json.dumps(report, indent=2))
+        _write_report(report_path, _fresh_report())
 
-    report = _report(args, modes, clips_run, skipped, state, fit_seconds, n_fit_frames)
-    report_path.write_text(json.dumps(report, indent=2))
+    _write_report(report_path, _fresh_report())
     print(f"Wrote {report_path}", flush=True)
 
 
