@@ -25,6 +25,22 @@ def test_pick_clips_is_deterministic_and_capped():
     assert pick_clips(ids, max_clips=None, seed=1) == sorted(ids)
 
 
+def test_clip_seed_differs_per_clip_and_is_stable_across_calls():
+    from run_standin_loop import clip_seed
+
+    assert clip_seed(0, "01988") != clip_seed(0, "01991")
+    assert clip_seed(0, "01988") == clip_seed(0, "01988")
+    assert clip_seed(1, "01988") != clip_seed(0, "01988")
+
+
+def test_target_flags_report_restricted_draws():
+    from run_standin_loop import target_flags
+
+    r = target_flags(_summary())["draws_restricted"]
+    assert set(r) == {"angle_violation", "finger_violation"}
+    assert "DETECTABLE_FINGER_JOINTS" in r["finger_violation"]
+
+
 def _summary(**over):
     from kinetic_augment.generation.standin import MAGNITUDES
 

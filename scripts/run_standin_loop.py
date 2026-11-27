@@ -83,9 +83,14 @@ def _num(x) -> Optional[float]:
     return float(x) if isinstance(x, (int, float)) and math.isfinite(x) else None
 
 
+def clip_seed(seed: int, cid) -> int:
+    """Per-clip stand-in seed: differs between clips, identical across modes for one clip."""
+    return int(seed) * 100003 + int(cid)
+
+
 def target_flags(summary: dict) -> dict:
     """Phase 1 targets for one mode's pooled summary; None means "not measured"."""
-    from kinetic_augment.generation.standin import MAGNITUDES
+    from kinetic_augment.generation.standin import DETECTABLE_FINGER_JOINTS, MAGNITUDES
 
     fp = _num(summary.get("fp_rate"))
     recall, mpjpe = summary.get("recall", {}), summary.get("mpjpe", {})
@@ -101,6 +106,15 @@ def target_flags(summary: dict) -> dict:
         "fp_rate_le_0.01": None if fp is None else fp <= 0.01,
         "recall_at_largest_magnitude": top,
         "mpjpe_after_lt_before": mp,
+        # Recall for these kinds is partly true by construction: the stand-in draws only
+        # damage the checker can see.
+        "draws_restricted": {
+            "angle_violation": "swing_u/swing_v only (twist unobservable)",
+            "finger_violation": (
+                f"DETECTABLE_FINGER_JOINTS {list(DETECTABLE_FINGER_JOINTS)}, chosen on clip "
+                "01988 with self-calibrated limits"
+            ),
+        },
     }
 
 
@@ -247,7 +261,9 @@ def main(argv=None) -> None:
             fixer = ProjectClampFixer(fitter, limits)
             for mode in modes:
                 t0 = time.perf_counter()
-                gen = StandInGenerator(frames, fits, fitter, limits, args.seed, args.p)
+                gen = StandInGenerator(
+                    frames, fits, fitter, limits, clip_seed(args.seed, cid), args.p
+                )
                 res = run_loop(gen, fitter, limits, fixer, frames, fps, k=args.k, mode=mode)
                 took = time.perf_counter() - t0
                 if res.skipped:
