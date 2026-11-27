@@ -123,7 +123,7 @@ def load_limits(path: Path) -> Limits:
     )
 
 
-def _part_ok(fit: FrameFit, joint: int) -> bool:
+def part_ok(fit: FrameFit, joint: int) -> bool:
     part = joint_part(joint)
     if part == "body":
         return bool(fit.body_ok)
@@ -145,7 +145,7 @@ def joint_speed(
 
     None when there is no previous frame or the joint is not fitted in both.
     """
-    if prev is None or not (_part_ok(fit, j) and _part_ok(prev, j)):
+    if prev is None or not (part_ok(fit, j) and part_ok(prev, j)):
         return None
     if is_bend_joint(j):
         return abs(_bend(fit.rotations[j], axes[j]) - _bend(prev.rotations[j], axes[j])) / dt
@@ -161,7 +161,7 @@ def joint_accel(
     dt: float,
 ) -> Optional[float]:
     """Angular acceleration of joint ``j`` over three frames; None if any is not fitted."""
-    if prev is None or prev2 is None or not all(_part_ok(f, j) for f in (fit, prev, prev2)):
+    if prev is None or prev2 is None or not all(part_ok(f, j) for f in (fit, prev, prev2)):
         return None
     if is_bend_joint(j):
         b0, b1, b2 = (_bend(f.rotations[j], axes[j]) for f in (prev2, prev, fit))
@@ -194,7 +194,7 @@ def check_frame(
     prev2 = history[-2] if len(history) >= 2 else None
 
     for j, ranges in limits.angle.items():
-        if not _part_ok(fit, j):
+        if not part_ok(fit, j):
             continue
         part = joint_part(j)
         rot = fit.rotations[j]

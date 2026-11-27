@@ -16,7 +16,7 @@ from kinetic_augment.generation.angles import CHECKED_JOINTS, ROOT, SPEED_JOINTS
 from kinetic_augment.generation.checks import (
     AXES,
     Limits,
-    _part_ok,
+    part_ok,
     check_frame,
     is_bend_joint,
     joint_accel,
@@ -61,7 +61,7 @@ def calibrate(
         fits, dt = clips[i], 1.0 / fps[i]
         n_frames += len(fits)
         for j in CHECKED_JOINTS:
-            ok = [t for t, f in enumerate(fits) if _part_ok(f, j)]
+            ok = [t for t, f in enumerate(fits) if part_ok(f, j)]
             if not ok:
                 continue
             sw = swing_twist(np.stack([fits[t].rotations[j] for t in ok]), axes[j])

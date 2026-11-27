@@ -24,15 +24,13 @@ from kinetic_augment.generation.checks import (
     AXES,
     Limits,
     Violation,
-    _part_ok,
+    part_ok,
     is_bend_joint,
 )
 from kinetic_augment.generation.fitting import BODY_FITTED_MP, FrameFit, FrameFitter
 from kinetic_augment.generation.frames import Frame
 
 _NEAR_PI = 1e-3  # swing within this of pi: twist/swing components are arbitrary, skip clamping
-_ZERO_SWING_EPS = 1e-9
-_WRIST_IDS = tuple(WRISTS.values())
 _SIDES = ("left", "right")
 _BODY_ROOTS = (0, 16, 17, 18, 19)
 _EPS = 1e-9
@@ -54,8 +52,13 @@ def _with_bend(rot: np.ndarray, axis: np.ndarray, bend: float) -> np.ndarray:
     """Rotvec with its swing vector rescaled to magnitude ``bend`` (twist and direction kept)."""
     twist, su, sv = swing_twist(rot[None], axis)[0]
     n = float(np.hypot(su, sv))
-    su, sv = (su / n, sv / n) if n > _ZERO_SWING_EPS else (1.0, 0.0)
+    su, sv = (su / n, sv / n) if n > _EPS else (1.0, 0.0)
     return compose(np.array([[twist, su * bend, sv * bend]]), axis)[0]
+
+
+def _inset(lo: float, hi: float) -> float:
+    """Distance a clamp stays inside its limit, so a refit's noise does not re-flag the value."""
+    return min(max(2e-3, 0.01 * (hi - lo)), 0.5 * (hi - lo))
 
 
 def _near_pi(su: float, sv: float) -> bool:
@@ -77,7 +80,7 @@ class ProjectClampFixer:
             su, sv = swing_twist(rot[None], axis)[0][1:]
             bend = float(np.hypot(su, sv))
             if bend > hi and not _near_pi(su, sv):
-                return _with_bend(rot, axis, hi)
+                return _with_bend(rot, axis, hi - _inset(0.0, hi))
             return rot
         vals = swing_twist(rot[None], axis)[0]
         if _near_pi(vals[1], vals[2]):
@@ -86,7 +89,11 @@ class ProjectClampFixer:
         for k, name in enumerate(AXES):
             if name in ranges:
                 lo, hi = ranges[name]
-                clamped[k] = min(max(vals[k], lo), hi)
+                d = _inset(lo, hi)
+                if vals[k] > hi:
+                    clamped[k] = hi - d
+                elif vals[k] < lo:
+                    clamped[k] = lo + d
         if np.array_equal(clamped, vals):
             return rot
         return compose(clamped[None], axis)[0]
@@ -118,7 +125,7 @@ class ProjectClampFixer:
         parents = self.fitter.skeleton.parents
         g_old = global_rotations(fit.rotations, parents) if fit.body_ok else None
         for j in joints:
-            if not _part_ok(fit, j):
+            if not part_ok(fit, j):
                 continue
             if j in _WRIST_IDS:
                 # Keep the observed hand orientation when the forearm was corrected: the wrist's
@@ -127,7 +134,7 @@ class ProjectClampFixer:
                 new[j] = Rotation.from_matrix(g_par.T @ g_old[j]).as_rotvec()
             if j in self.limits.angle:
                 new[j] = self._clamp(new[j], j)
-            if prev is not None and j in self.limits.speed and _part_ok(prev, j):
+            if prev is not None and j in self.limits.speed and part_ok(prev, j):
                 new[j] = self._cap_speed(new[j], prev.rotations[j], j, self.limits.speed[j], dt)
         return new
 
@@ -139,6 +146,7 @@ class ProjectClampFixer:
         history: List[FrameFit],
         dt: float,
     ) -> Frame:
+        """Fixed copy of ``frame``. ``violations`` is unused: every checked joint is processed."""
         out = copy.deepcopy(frame)
         if not fit.body_ok and not fit.hand_ok.any():
             return out
@@ -157,6 +165,7 @@ class ProjectClampFixer:
                 proj = self.fitter.body_from_rotations(fit, new)[idx]
                 target = proj.copy()
                 if moved:
+                    # translation-only shift: rotations of the landmarks are not propagated
                     shift = proj - self.fitter.body_from_rotations(fit, fit.rotations)[idx]
                     target = np.where(off[:, None], proj, out.body[idx] + shift)
                 take = (off | moved) & np.isfinite(target).all(axis=-1)
