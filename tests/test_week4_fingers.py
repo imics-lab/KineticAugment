@@ -554,3 +554,15 @@ def test_handshape_jitter_tiny_cap_is_fast():
         mid = FINGER_SLOTS["middle"]
         assert abs(draw["offsets_deg"]["left"][mid[0]][0]) < 1e-3
     assert time.time() - started < 30.0
+
+
+def test_handshape_jitter_drift_with_unmeasured_valid_hand():
+    clip = synthetic_clip(frames=6)
+    rot = np.array(clip.rotations, dtype=np.float64, copy=True)
+    rot[:, 25:40] = np.nan  # left hand is valid but has no finite rotations
+    clip = clip.replace(rotations=rot)
+    aug = HandshapeJitter(ranges={"drift_fraction": 1.0})
+    draw = sample(aug, clip, 3)
+    out = aug.apply(clip, draw, make_ctx())
+    assert out.rotations.shape == clip.rotations.shape
+    assert np.array_equal(out.rotations[:, 25:40], clip.rotations[:, 25:40], equal_nan=True)

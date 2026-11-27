@@ -156,7 +156,7 @@ class FingerCoupledNoise(ClipAugmentation):
                 return draw
         draw["fallback"] = "no_valid_redraw"
         draw["redraws"] = max_redraws
-        draw["scale"] = 0.5**max_redraws
+        draw["scale"] = 0.0
         return draw
 
     def apply(self, target: ClipData, draw: Dict[str, Any], ctx: ChainContext) -> ClipData:
@@ -353,7 +353,7 @@ class HandshapeJitter(ClipAugmentation):
                 return draw
         draw["fallback"] = "no_valid_redraw"
         draw["redraws"] = max_redraws
-        draw["scale"] = 0.5**max_redraws
+        draw["scale"] = 0.0
         return draw
 
     def _hand_state_moved(self, clip, side, hand, frames):
@@ -367,7 +367,7 @@ class HandshapeJitter(ClipAugmentation):
         drift = draw.get("drift_deg")
         for side in _valid_hands(target):
             offsets = np.asarray(draw["offsets_deg"][side], dtype=np.float64)
-            if drift is not None:
+            if drift is not None and side in drift:
                 d = np.asarray(drift[side], dtype=np.float64)
                 split = np.asarray(draw["drift_split"][side], dtype=np.float64)
                 rotations = self._move(rotations, target.rest_joints, side, offsets, d, split)

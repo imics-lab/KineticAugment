@@ -170,7 +170,11 @@ def _rotation(axis: np.ndarray, angle: float) -> np.ndarray:
 
 @AugmentationRegistry.register("face.expression_jitter")
 class ExpressionJitter(ClipAugmentation):
-    """Millimetre edits of brows, eyelids, cheeks, gaze (and optionally the lips), per clip."""
+    """Millimetre edits of brows, eyelids, cheeks, gaze (and optionally the lips), per clip.
+
+    Blendshape score deltas use the unclamped side-average offset; the eyelid clamp only limits
+    landmark motion.
+    """
 
     key = "expression_jitter"
     regions = ("face",)
