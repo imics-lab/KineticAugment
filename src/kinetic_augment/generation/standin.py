@@ -31,7 +31,14 @@ _AXES = ("twist", "swing_u", "swing_v")
 # verified empirically, every twist draw (joints 16-19, all magnitudes, both signs) refits to an
 # in-limit rotation. angle_violation therefore draws swing components only.
 DETECTABLE_BODY_AXES = ("swing_u", "swing_v")
-_VIS_MIN_NORM = 1e-9
+# A finger bend pushed past its limit is often absorbed by the refit, which spreads it over the
+# chain. Measured on clip 01988 (limits self-calibrated, 3 magnitudes, refit then check_frame,
+# caught = at least one angle or residual violation on the damaged hand): single fits caught 54 of
+# 90 draws at t=10, batched fits 51/53/55 of 90 at t=10/30/60. Joints caught at every magnitude
+# and every measured frame (and in both fit modes) are below; finger_violation draws only these.
+# Hand joints are 25-39 (left) and 40-54 (right); the set is clip- and calibration-dependent.
+DETECTABLE_FINGER_JOINTS = (27, 29, 32, 33, 37, 48)
+_ZERO_SWING_EPS = 1e-9
 
 
 @dataclass
@@ -107,7 +114,7 @@ def _finger(frame: Frame, fit: FrameFit, d: Damage, fitter: FrameFitter, limits:
     # keeping the twist and the swing direction (u when the swing is ~0).
     hi = limits.angle[d.joint]["bend"][1]
     n = float(np.hypot(su, sv))
-    su, sv = (su / n, sv / n) if n > _VIS_MIN_NORM else (1.0, 0.0)
+    su, sv = (su / n, sv / n) if n > _ZERO_SWING_EPS else (1.0, 0.0)
     bend = hi + d.magnitude
     pose[k] = compose(np.array([[twist, su * bend, sv * bend]]), axis)[0]
     out.hands[side] = fitter.hand_from_pose(fit, d.part, pose.reshape(-1))
@@ -182,7 +189,7 @@ class StandInGenerator:
             for side, name in enumerate(("left", "right"))
             if fit.hand_ok[side]
             for j in sorted(self.limits.angle)
-            if 25 <= j <= 54 and joint_part(j) == name
+            if j in DETECTABLE_FINGER_JOINTS and joint_part(j) == name
         ]
         if not cands:
             return None

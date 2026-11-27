@@ -69,20 +69,90 @@ def test_angle_violation_is_detected():
 
     frames, fitter, fits, limits = _setup()
     t = 10
-    found = {}
+    keys, damaged = [], []
     for mag in MAGNITUDES["angle_violation"]:
         for joint in (16, 17, 18, 19):
-            for i, axis in enumerate(
-                a for a in DETECTABLE_BODY_AXES if a in limits.angle.get(joint, {})
-            ):
-                for sign in ((1.0, -1.0)[(i + joint) % 2],):
-                    d = Damage("angle_violation", "body", joint, mag, sign=sign, axis=axis)
-                    damaged = apply_damage(frames[t], fits[t], d, fitter, limits)
-                    viol = check_frame(fitter.fit(damaged), [], 1 / 30, limits)
-                    found[(mag, joint, axis, sign)] = any(
-                        v.kind == "angle" and v.joint == joint for v in viol
-                    )
-    assert found and all(found.values()), [k for k, v in found.items() if not v]
+            axes = [a for a in DETECTABLE_BODY_AXES if a in limits.angle.get(joint, {})]
+            for i, axis in enumerate(axes):
+                sign = (1.0, -1.0)[(i + joint) % 2]
+                d = Damage("angle_violation", "body", joint, mag, sign=sign, axis=axis)
+                keys.append((mag, joint, axis, sign))
+                damaged.append(apply_damage(frames[t], fits[t], d, fitter, limits))
+    assert {k[2] for k in keys} == set(DETECTABLE_BODY_AXES)
+    assert max(MAGNITUDES["angle_violation"]) in {k[0] for k in keys}
+    refits = fitter.fit_clip(damaged)  # body angles do not depend on batching
+    missed = [
+        k
+        for k, fit in zip(keys, refits)
+        if not any(
+            v.kind == "angle" and v.joint == k[1] for v in check_frame(fit, [], 1 / 30, limits)
+        )
+    ]
+    assert not missed, missed
+
+
+@requires_smplx
+@needs_clip
+def test_finger_violation_is_detected():
+    from kinetic_augment.generation.checks import check_frame
+    from kinetic_augment.generation.standin import (
+        DETECTABLE_FINGER_JOINTS,
+        MAGNITUDES,
+        Damage,
+        apply_damage,
+    )
+
+    frames, fitter, fits, limits = _setup()
+    t = 10
+    keys, damaged = [], []
+    for j in DETECTABLE_FINGER_JOINTS:
+        assert j in limits.angle
+        part = "left" if j < 40 else "right"
+        for mag in MAGNITUDES["finger_violation"]:
+            d = Damage("finger_violation", part, j, mag)
+            keys.append((j, mag, part))
+            damaged.append(apply_damage(frames[t], fits[t], d, fitter, limits))
+    refits = fitter.fit_clip(damaged)
+    missed = [
+        k
+        for k, fit in zip(keys, refits)
+        if not any(
+            v.part == k[2] and v.kind in ("angle", "residual")
+            for v in check_frame(fit, [], 1 / 30, limits)
+        )
+    ]
+    assert not missed, missed
+
+
+@requires_smplx
+@needs_clip
+def test_apply_damage_and_propose_do_not_mutate():
+    import copy
+
+    from kinetic_augment.generation.standin import Damage, apply_damage
+
+    frames, fitter, fits, limits = _setup()
+    f0, fit0 = copy.deepcopy(frames[10]), copy.deepcopy(fits[10])
+    for d in (
+        Damage("bone_stretch", "body", 13, 0.2, sign=1.0),
+        Damage("joint_jump", "body", 15, 0.06, direction=(1.0, 0.0, 0.0)),
+        Damage("angle_violation", "body", 18, 0.3, sign=1.0, axis="swing_u"),
+        Damage("finger_violation", "left", 27, 0.3),
+    ):
+        apply_damage(frames[10], fits[10], d, fitter, limits)
+    gen = _gen(p=1.0)
+    snap = copy.deepcopy(_setup()[0])
+    for t in range(12):
+        gen.propose([], t)
+    for a, b in zip(frames[:12], snap[:12]):
+        np.testing.assert_array_equal(a.body, b.body)
+        np.testing.assert_array_equal(a.hands, b.hands)
+    np.testing.assert_array_equal(frames[10].body, f0.body)
+    np.testing.assert_array_equal(frames[10].hands, f0.hands)
+    np.testing.assert_array_equal(fits[10].rotations, fit0.rotations)
+    np.testing.assert_array_equal(
+        fits[10].hand_fits["left"].hand_pose, fit0.hand_fits["left"].hand_pose
+    )
 
 
 @requires_smplx
@@ -123,7 +193,7 @@ def test_joint_jump_and_finger_violation():
     changed = np.nonzero(np.any(out.body != frames[10].body, axis=1))[0]
     assert list(changed) == [14]
 
-    j = next(k for k in sorted(limits.angle) if 25 <= k <= 39)
+    j = 27
     out = apply_damage(
         frames[10], fits[10], Damage("finger_violation", "left", j, 0.3), fitter, limits
     )
