@@ -4,7 +4,7 @@ Branch `feat/generate-check-fix-loop`, 2026-11-26. Design: `docs/superpowers/spe
 
 ## Summary
 
-The loop runs end to end: a stand-in generator proposes frames with known damage, SMPL-X-based checks flag them, fixer A (project and clamp) repairs them. Of the Phase 1 targets, one is met (angle recall) and the rest are not. The checks flag about 16% of undamaged real frames, detect bone stretch and joint jumps poorly, and fixer A roughly doubles motion jerk. The causes are identified below, and none is a flaw in the loop's structure.
+The loop runs end to end: a stand-in generator proposes frames with known damage, SMPL-X-based checks flag them, fixer A (project and clamp) repairs them. Of the Phase 1 targets, one is met (angle recall) and the rest are not. The checks flag about 16% of undamaged real frames, detect bone stretch and joint jumps poorly, and fixer A roughly doubles motion jerk. The likely causes are below; some are measured and some are still hypotheses.
 
 ## What was run
 
