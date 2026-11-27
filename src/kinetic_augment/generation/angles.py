@@ -17,6 +17,8 @@ HAND_JOINTS: Dict[str, Tuple[int, ...]] = {
 CHECKED_JOINTS: Tuple[int, ...] = BODY_JOINTS + (20, 21) + tuple(range(25, 55))  # angle limits
 SPEED_JOINTS: Tuple[int, ...] = (ROOT,) + CHECKED_JOINTS  # speed / accel limits
 
+_ZERO_SWING_EPS = 1e-9
+
 # Wrists point at the middle-finger base rather than their first child (index finger base).
 _WRIST_CHILD = {20: 28, 21: 43}
 
@@ -77,6 +79,25 @@ def compose(params: np.ndarray, axis: np.ndarray) -> np.ndarray:
     twist = Rotation.from_rotvec(params[:, 0:1] * axis[None, :])
     swing = Rotation.from_rotvec(params[:, 1:2] * u[None, :] + params[:, 2:3] * v[None, :])
     return (swing * twist).as_rotvec()
+
+
+def bend(rotvec: np.ndarray, axis: np.ndarray):
+    """Swing magnitude about ``axis``: a float for a (3,) rotvec, an (N,) array for (N, 3)."""
+    rotvec = np.asarray(rotvec, dtype=float)
+    sw = swing_twist(rotvec.reshape(-1, 3), axis)
+    out = np.hypot(sw[:, 1], sw[:, 2])
+    return float(out[0]) if rotvec.ndim == 1 else out
+
+
+def with_bend(rotvec: np.ndarray, axis: np.ndarray, target: float) -> np.ndarray:
+    """Rotvec with its swing vector rescaled to magnitude ``target`` (twist and direction kept).
+
+    A zero swing has no direction; it is taken along the first swing basis vector.
+    """
+    twist, su, sv = swing_twist(np.asarray(rotvec, dtype=float)[None], axis)[0]
+    n = float(np.hypot(su, sv))
+    su, sv = (su / n, sv / n) if n > _ZERO_SWING_EPS else (1.0, 0.0)
+    return compose(np.array([[twist, su * target, sv * target]]), axis)[0]
 
 
 def relative_angle(a: np.ndarray, b: np.ndarray) -> np.ndarray:

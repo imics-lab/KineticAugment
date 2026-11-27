@@ -15,10 +15,14 @@ from scipy.spatial.transform import Rotation
 
 from kinetic_augment.body_model.assembly import global_rotations
 from kinetic_augment.generation.angles import (
+    BODY_JOINTS,
     HAND_JOINTS,
+    ROOT,
     WRISTS,
+    bend,
     compose,
     swing_twist,
+    with_bend,
 )
 from kinetic_augment.generation.checks import (
     AXES,
@@ -32,7 +36,7 @@ from kinetic_augment.generation.frames import Frame
 
 _NEAR_PI = 1e-3  # swing within this of pi: twist/swing components are arbitrary, skip clamping
 _SIDES = ("left", "right")
-_BODY_ROOTS = (0, 16, 17, 18, 19)
+_BODY_ROOTS = (ROOT,) + BODY_JOINTS
 _EPS = 1e-9
 _WRIST_IDS = tuple(WRISTS.values())
 
@@ -46,14 +50,6 @@ class Fixer(Protocol):
         history: List[FrameFit],
         dt: float,
     ) -> Frame: ...
-
-
-def _with_bend(rot: np.ndarray, axis: np.ndarray, bend: float) -> np.ndarray:
-    """Rotvec with its swing vector rescaled to magnitude ``bend`` (twist and direction kept)."""
-    twist, su, sv = swing_twist(rot[None], axis)[0]
-    n = float(np.hypot(su, sv))
-    su, sv = (su / n, sv / n) if n > _EPS else (1.0, 0.0)
-    return compose(np.array([[twist, su * bend, sv * bend]]), axis)[0]
 
 
 def _inset(lo: float, hi: float) -> float:
@@ -78,9 +74,8 @@ class ProjectClampFixer:
         if is_bend_joint(j):
             hi = ranges["bend"][1]
             su, sv = swing_twist(rot[None], axis)[0][1:]
-            bend = float(np.hypot(su, sv))
-            if bend > hi and not _near_pi(su, sv):
-                return _with_bend(rot, axis, hi - _inset(0.0, hi))
+            if bend(rot, axis) > hi and not _near_pi(su, sv):
+                return with_bend(rot, axis, hi - _inset(0.0, hi))
             return rot
         vals = swing_twist(rot[None], axis)[0]
         if _near_pi(vals[1], vals[2]):
@@ -103,13 +98,12 @@ class ProjectClampFixer:
     ) -> np.ndarray:
         axis = self.limits.axes[j]
         if is_bend_joint(j):
-            b_cur = float(np.hypot(*swing_twist(rot[None], axis)[0][1:]))
-            b_prev = float(np.hypot(*swing_twist(prev[None], axis)[0][1:]))
+            b_cur, b_prev = bend(rot, axis), bend(prev, axis)
             if abs(b_cur - b_prev) / dt <= limit:
                 return rot
             step = limit * dt
             target = b_prev + step if b_cur > b_prev else b_prev - step
-            return _with_bend(rot, axis, max(target, 0.0))
+            return with_bend(rot, axis, max(target, 0.0))
         r_prev, r_cur = Rotation.from_rotvec(prev), Rotation.from_rotvec(rot)
         delta = (r_prev.inv() * r_cur).as_rotvec()
         angle = float(np.linalg.norm(delta))
@@ -189,7 +183,16 @@ class ProjectClampFixer:
             if not (changed or off):
                 continue
             pts = self.fitter.hand_from_pose(fit, side, new[joints].reshape(-1))
-            out.hands[i] = (pts - pts[0]) @ d.T + pts[0]
+            if not off:
+                # Same rule as the body: the observed landmark follows the rotation correction by
+                # the shift it causes. Replacing the whole hand would add the fit residual to
+                # every landmark.
+                old = self.fitter.hand_from_pose(fit, side, fit.rotations[joints].reshape(-1))
+                pts = out.hands[i] + (pts - old)
+                pivot = out.hands[i][0]
+            else:
+                pivot = pts[0]
+            out.hands[i] = (pts - pivot) @ d.T + pivot
         return out
 
 

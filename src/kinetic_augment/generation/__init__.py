@@ -18,8 +18,21 @@ from kinetic_augment.generation.frames import (
     hand_clip_with_frames,
     split_by_signer,
 )
-from kinetic_augment.generation.loop import LoopResult, run_loop
 from kinetic_augment.generation.metrics import motion_jitter, summarize
+
+# loop imports fitting -> assembly -> torch, so its names load on first use.
+_LAZY = {"LoopResult": "loop", "run_loop": "loop"}
+
+
+def __getattr__(name):
+    if name in _LAZY:
+        import importlib
+
+        value = getattr(importlib.import_module(f"kinetic_augment.generation.{_LAZY[name]}"), name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "BODY_JOINTS",

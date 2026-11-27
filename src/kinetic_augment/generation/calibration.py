@@ -8,11 +8,11 @@ fingers) are limited on ``bend`` only: ``(0, hi)`` with ``hi`` the widened upper
 from __future__ import annotations
 
 from collections import Counter
-from typing import Dict, List, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, List, Sequence, Tuple
 
 import numpy as np
 
-from kinetic_augment.generation.angles import CHECKED_JOINTS, ROOT, SPEED_JOINTS, swing_twist
+from kinetic_augment.generation.angles import CHECKED_JOINTS, ROOT, SPEED_JOINTS, bend, swing_twist
 from kinetic_augment.generation.checks import (
     AXES,
     Limits,
@@ -22,7 +22,9 @@ from kinetic_augment.generation.checks import (
     joint_accel,
     joint_speed,
 )
-from kinetic_augment.generation.fitting import FrameFit
+
+if TYPE_CHECKING:
+    from kinetic_augment.generation.fitting import FrameFit
 
 META_VERSION = 1
 
@@ -64,8 +66,11 @@ def calibrate(
             ok = [t for t, f in enumerate(fits) if part_ok(f, j)]
             if not ok:
                 continue
-            sw = swing_twist(np.stack([fits[t].rotations[j] for t in ok]), axes[j])
-            angle_vals[j].append(np.hypot(sw[:, 1], sw[:, 2])[:, None] if is_bend_joint(j) else sw)
+            rots = np.stack([fits[t].rotations[j] for t in ok])
+            if is_bend_joint(j):
+                angle_vals[j].append(bend(rots, axes[j])[:, None])
+            else:
+                angle_vals[j].append(swing_twist(rots, axes[j]))
         for t, f in enumerate(fits):
             prev = fits[t - 1] if t >= 1 else None
             prev2 = fits[t - 2] if t >= 2 else None

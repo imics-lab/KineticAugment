@@ -8,7 +8,7 @@ from typing import List, Optional, Protocol, Tuple
 
 import numpy as np
 
-from kinetic_augment.generation.angles import compose, swing_twist
+from kinetic_augment.generation.angles import BODY_JOINTS, compose, swing_twist, with_bend
 from kinetic_augment.generation.checks import Limits, joint_part
 from kinetic_augment.generation.fitting import BODY_FITTED_MP, FrameFit, FrameFitter
 from kinetic_augment.generation.frames import Frame
@@ -24,7 +24,7 @@ MAGNITUDES = {
 # Bone parents (MediaPipe): elbow <- shoulder, wrist <- elbow.
 _STRETCH_PARENT = {13: 11, 14: 12, 15: 13, 16: 14}
 _JUMP_POINTS = (13, 14, 15, 16)
-_BODY_ANGLE_JOINTS = (16, 17, 18, 19)
+_BODY_ANGLE_JOINTS = BODY_JOINTS
 _AXES = ("twist", "swing_u", "swing_v")
 # Body twist about the bone axis moves no landmark (the upper arm's twist shows only through the
 # elbow->wrist direction, which the arm IK already reproduces), so a refit never recovers it:
@@ -38,7 +38,6 @@ DETECTABLE_BODY_AXES = ("swing_u", "swing_v")
 # and every measured frame (and in both fit modes) are below; finger_violation draws only these.
 # Hand joints are 25-39 (left) and 40-54 (right); the set is clip- and calibration-dependent.
 DETECTABLE_FINGER_JOINTS = (27, 29, 32, 33, 37, 48)
-_ZERO_SWING_EPS = 1e-9
 
 
 @dataclass
@@ -109,14 +108,10 @@ def _finger(frame: Frame, fit: FrameFit, d: Damage, fitter: FrameFitter, limits:
     pose = np.array(fit.hand_fits[d.part].hand_pose, dtype=np.float64).reshape(-1, 3)
     k = d.joint - first
     axis = limits.axes[d.joint]
-    twist, su, sv = swing_twist(pose[k][None], axis)[0]
     # Hand joints are limited on bend = |swing| only: scale the swing vector to hi + magnitude,
     # keeping the twist and the swing direction (u when the swing is ~0).
     hi = limits.angle[d.joint]["bend"][1]
-    n = float(np.hypot(su, sv))
-    su, sv = (su / n, sv / n) if n > _ZERO_SWING_EPS else (1.0, 0.0)
-    bend = hi + d.magnitude
-    pose[k] = compose(np.array([[twist, su * bend, sv * bend]]), axis)[0]
+    pose[k] = with_bend(pose[k], axis, hi + d.magnitude)
     out.hands[side] = fitter.hand_from_pose(fit, d.part, pose.reshape(-1))
     return out
 

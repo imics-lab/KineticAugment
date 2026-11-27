@@ -15,10 +15,7 @@ from kinetic_augment.body_model.hand_model import HandModel
 from kinetic_augment.body_model.hand_observations import SIDES
 from kinetic_augment.body_model.shape import fit_shape
 from kinetic_augment.body_model.skeleton import SMPLXSkeleton
-from kinetic_augment.generation.frames import Frame
-
-# MediaPipe indices the body fit places: shoulders, elbows, wrists.
-BODY_FITTED_MP = (11, 12, 13, 14, 15, 16)
+from kinetic_augment.generation.frames import BODY_FITTED_MP, Frame  # noqa: F401
 
 _HAND_MODELS: Dict[tuple, Dict[str, HandModel]] = {}
 

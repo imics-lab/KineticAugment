@@ -13,6 +13,9 @@ import numpy as np
 
 from kinetic_augment.body_model.hand_observations import HandClip
 
+# MediaPipe indices the body fit places: shoulders, elbows, wrists.
+BODY_FITTED_MP = (11, 12, 13, 14, 15, 16)
+
 
 @dataclass
 class Frame:
@@ -40,7 +43,11 @@ def frames_from_hand_clip(clip: HandClip, visibility: float = 0.5) -> List[Frame
 
 
 def hand_clip_with_frames(clip: HandClip, frames: List[Frame]) -> HandClip:
-    """Copy of `clip` with pose_world, world and present replaced from `frames`."""
+    """Copy of `clip` with pose_world, world and present replaced from `frames`.
+
+    ``image``, ``pose_image`` and ``pose_visibility`` are copied from the
+    source clip and not updated, so the output is not a classifier-ready clip in image coordinates.
+    """
     out = copy.deepcopy(clip)
     out.pose_world = np.stack([f.body for f in frames]).astype(clip.pose_world.dtype)
     out.world = np.stack([f.hands for f in frames]).astype(clip.world.dtype)

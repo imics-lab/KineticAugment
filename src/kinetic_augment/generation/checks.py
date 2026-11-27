@@ -9,14 +9,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 import numpy as np
 import yaml
 from scipy.spatial.transform import Rotation
 
-from kinetic_augment.generation.angles import relative_angle, swing_twist
-from kinetic_augment.generation.fitting import BODY_FITTED_MP, FrameFit
+from kinetic_augment.generation.angles import (
+    BODY_JOINTS,
+    HAND_JOINTS,
+    ROOT,
+    WRISTS,
+    bend,
+    relative_angle,
+    swing_twist,
+)
+from kinetic_augment.generation.frames import BODY_FITTED_MP
+
+if TYPE_CHECKING:
+    from kinetic_augment.generation.fitting import FrameFit
 
 AXES = ("twist", "swing_u", "swing_v")
 
@@ -65,18 +76,17 @@ class Limits:
 
 def joint_part(joint: int) -> str:
     """Part that owns a joint: ``body``, ``left`` or ``right``."""
-    if joint == 0 or 16 <= joint <= 19:
+    if joint == ROOT or joint in BODY_JOINTS:
         return "body"
-    if joint == 20 or 25 <= joint <= 39:
-        return "left"
-    if joint == 21 or 40 <= joint <= 54:
-        return "right"
+    for side in ("left", "right"):
+        if joint == WRISTS[side] or joint in HAND_JOINTS[side]:
+            return side
     raise ValueError(f"joint {joint} has no part")
 
 
 def is_bend_joint(joint: int) -> bool:
     """Wrists and finger joints: checked on swing magnitude only."""
-    return joint_part(joint) != "body" and joint != 0
+    return joint_part(joint) != "body"
 
 
 def _plain(x):
@@ -133,11 +143,6 @@ def part_ok(fit: FrameFit, joint: int) -> bool:
     return bool(fit.hand_ok[side])
 
 
-def _bend(rot: np.ndarray, axis: np.ndarray) -> float:
-    sw = swing_twist(rot, axis)[0]
-    return float(np.hypot(sw[1], sw[2]))
-
-
 def joint_speed(
     j: int, fit: FrameFit, prev: Optional[FrameFit], axes: np.ndarray, dt: float
 ) -> Optional[float]:
@@ -148,7 +153,7 @@ def joint_speed(
     if prev is None or not (part_ok(fit, j) and part_ok(prev, j)):
         return None
     if is_bend_joint(j):
-        return abs(_bend(fit.rotations[j], axes[j]) - _bend(prev.rotations[j], axes[j])) / dt
+        return abs(bend(fit.rotations[j], axes[j]) - bend(prev.rotations[j], axes[j])) / dt
     return float(relative_angle(prev.rotations[j][None], fit.rotations[j][None])[0]) / dt
 
 
@@ -164,7 +169,7 @@ def joint_accel(
     if prev is None or prev2 is None or not all(part_ok(f, j) for f in (fit, prev, prev2)):
         return None
     if is_bend_joint(j):
-        b0, b1, b2 = (_bend(f.rotations[j], axes[j]) for f in (prev2, prev, fit))
+        b0, b1, b2 = (bend(f.rotations[j], axes[j]) for f in (prev2, prev, fit))
         return abs((b2 - b1) - (b1 - b0)) / dt**2
     r0, r1, r2 = (Rotation.from_rotvec(f.rotations[j]) for f in (prev2, prev, fit))
     w1 = (r0.inv() * r1).as_rotvec() / dt
@@ -200,7 +205,7 @@ def check_frame(
         rot = fit.rotations[j]
         if is_bend_joint(j):
             lo, hi = ranges["bend"]
-            b = _bend(rot, limits.axes[j])
+            b = bend(rot, limits.axes[j])
             if b > hi:
                 out.append(Violation("angle", part, j, "bend", b, hi))
             continue

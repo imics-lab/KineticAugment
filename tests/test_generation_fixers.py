@@ -221,7 +221,8 @@ def test_wrist_bend_clamp_turns_hand():
 @requires_smplx
 @needs_clip
 def test_bend_speed_cap():
-    from kinetic_augment.generation.fixers import ProjectClampFixer, _with_bend
+    from kinetic_augment.generation.angles import with_bend as _with_bend
+    from kinetic_augment.generation.fixers import ProjectClampFixer
 
     _, fitter, fits, limits = _setup()
     fit, j = fits[10], 26
