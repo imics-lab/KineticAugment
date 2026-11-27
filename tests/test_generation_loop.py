@@ -114,7 +114,7 @@ def test_free_mode_counts_follow_on_separately():
     assert any(e["damage"] for e in res.log) and any(e["fixed"] for e in res.log)
     assert follow, "expected a clean frame flagged right after a fixed one"
     assert all(e["damage"] is None and e["violations"] for e in follow)
-    rest = [e for e in res.log if not e["follow_on"] and e["damage"] is None]
+    rest = [e for e in res.log if not e["follow_on"] and not e["unchecked"] and e["damage"] is None]
     expected = sum(bool(e["violations"]) for e in rest) / len(rest)
     s = summarize(res.log)
     assert s["fp_rate"] == pytest.approx(expected)

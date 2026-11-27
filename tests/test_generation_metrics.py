@@ -41,13 +41,15 @@ def test_summarize_counts():
 
 def test_summarize_excludes_unchecked():
     dmg = {"kind": "joint_jump", "magnitude": 0.06}
-    base = [_entry(dmg, True), _entry(dmg, False)] + [_entry() for _ in range(3)]
+    base = [_entry(dmg, True), _entry(dmg, False), _entry(flagged=True)]
+    base += [_entry() for _ in range(2)]
     a = summarize(base)
     un_d, un_c = _entry(dmg, False), _entry()
     un_d["unchecked"] = un_c["unchecked"] = True
     b = summarize(base + [un_d, un_c])
     assert b["recall"] == a["recall"] == {"joint_jump": {0.06: 0.5}}
-    assert b["fp_rate"] == a["fp_rate"] == 0.0
+    assert a["fp_rate"] == pytest.approx(1 / 3)
+    assert b["fp_rate"] == pytest.approx(1 / 3)  # 1/4 if unchecked frames were counted
     assert b["precision"] == a["precision"]
     assert b["unchecked_count"] == 2
 
