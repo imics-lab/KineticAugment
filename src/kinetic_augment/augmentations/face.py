@@ -273,7 +273,7 @@ class ExpressionJitter(ClipAugmentation):
             d = draw[_DRAW_KEY[group]]
             base = np.array([float(d[s]) for s in SIDES])
             on = bool(self.ranges[group]["enabled"])
-            delta[group] = base[:, None] + (noise[None, :, i] if on else 0.0)
+            delta[group] = base[:, None] + (noise[None, :, i] if on else np.zeros((1, n_frames)))
         geo = face_geometry(target.face_local, valid)
         face = np.array(target.face_local, dtype=np.float64, copy=True)
         pts = face[valid]  # (V, 478, 3)

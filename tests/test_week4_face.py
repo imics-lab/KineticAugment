@@ -335,6 +335,14 @@ def test_draw_is_truncated_and_disabled_groups_are_zero():
         assert draw["noise_mm"] is None and draw["mouth_scale"] == 1.0
 
 
+def test_apply_with_a_disabled_group():
+    aug = ExpressionJitter(ranges={"eyes": {"enabled": False}, "gaze": {"enabled": False}})
+    clip = _clip(valid=[True] * 30 + [False] * 30)
+    draw = aug.sample(np.random.default_rng(1), clip, None)
+    out = aug.apply(clip, draw, None)
+    assert not _same(out.face_local, clip.face_local)
+
+
 def test_no_face_fallback():
     aug = ExpressionJitter()
     clip = _clip(frames=40, valid=[False] * 40)

@@ -136,3 +136,90 @@ selected and non-selected fingers. That would replace the "3° / 6° estimate wi
 
 Per-sign finger data (ASL-LEX 2.0), measured finger-angle bounds and label-safe face ranges are in
 [`augmentation-evidence/reports/Finger and face augmentation evidence.md`](<augmentation-evidence/reports/Finger and face augmentation evidence.md>).
+
+## 5. After the week-5 changes (measured)
+
+Same 19 cached clips (13630 has no signing span), 30 seeds per clip and augmentation, default
+ranges (`drift_fraction` 0), measured with `scripts/measure_face_finger_augs.py measure` on the
+week-5 branch. The handshape-jitter drift row uses the ambitious profile's `drift_fraction` 0.5.
+Face rows use the 18 clips with at least one valid face frame (one clip has none).
+
+### Fingers (570 runs each)
+
+| Measure | Coupled, before | Coupled, after | Jitter, before | Jitter, after | Jitter + drift 0.5, after |
+|---|---|---|---|---|---|
+| Runs failing `handshape_preserved` (per-frame class change or signature change) | not checked | **0%** | not checked | **0%** | **0%** |
+| Runs that change the clip's handshape signature | 8.2% | **0%** | 11.2% | **0%** | **0%** |
+| Runs crossing a class threshold by > 5° | 7.4% | 0% | 0% | 0% | 0% |
+| Fingertip shift, mean thumb / index / middle / ring / pinky (mm) | 4.7 / 4.3 / 4.6 / 3.1 / 3.7 | 4.2 / 3.7 / 4.3 / 2.8 / 3.1 | 12.4 / 4.4 / 5.6 / 5.8 / 4.6 | 4.5 / 3.2 / 4.0 / 3.8 / 3.2 | 4.7 / 3.6 / 4.3 / 4.3 / 3.4 |
+| Fingertip shift p95 (worst run), mm | 7.6 (17.8) | 6.9 (17.7) | 15.3 (35.0) | 7.4 (17.9) | 8.6 (26.4) |
+| Hand-frames with any finger state changed | 10.1% | 7.8% | 8.5% | 5.4% | 6.1% |
+| No valid redraw (clip left unaugmented) | n/a | 0% | 13.0% | **0%** | 0% |
+| Mean redraws / mean applied scale | n/a | 0.15 / 0.93 | n/a | 0.18 / 0.91 | 0.26 / 0.88 |
+| PIP/DIP twist + abduction (rms, max) | 0 | 0 | 3.7°, 14.9° | **0°, 0°** | 0°, 0° |
+
+Targets met: signature change 0% (was 8.2% and 11.2%), fallback 0% (was 13%), PIP/DIP off-axis 0.
+The thumb tip now moves 4.5 mm instead of 12.4 mm, in line with the other fingers (the thumb is
+large only when the thumb is open). Fingertip shifts are 1 to 1.5 times the round-trip error
+(3.3 mm); they are smaller than before, which is the price of the guard. The "strict flip"
+column the script also prints (any frame crossing a threshold at 0° margin) is about 80% for all
+three rows; it counts frames that sit on a threshold in the original and is not a target.
+
+### Face (18 clips with face frames; face width 139 mm, natural within-clip point spread 1.3 mm)
+
+| Measure | Before | After |
+|---|---|---|
+| `face.expression_jitter` brows, mean over all non-rigid points | 0.27 mm | 0.10 mm |
+| eyes | 0.40 mm | 0.02 mm |
+| cheeks/nose | 0.00 mm | 0.02 mm |
+| gaze (iris points) | not measured | 0.02 mm |
+| brows, p95 over all non-rigid points | 0.63 mm | 0.74 mm |
+| eyes / cheeks/nose / gaze p95 over all non-rigid points | 0.89 / 0.00 / n/a | 0.09 / 0.08 / 0.00 mm |
+| brows, mean / p95 over the points moved by > 0.1 mm | n/a | 0.58 / 1.39 mm |
+| eyes | n/a | 0.44 / 0.84 mm |
+| cheeks/nose | n/a | 0.24 / 0.61 mm |
+| gaze | n/a | 1.02 / 1.21 mm |
+| `face.blinks`, head frame: share of valid frames that change / blinks per clip | n/a | 12.5% / 1.30 |
+| `face.blinks`, mean over points moved by > 0.1 mm | n/a | 1.82 mm |
+| `face.head_pose`, world frame, non-rigid points, mean / p95 | n/a | 4.71 / 6.12 mm |
+
+Read these carefully. Pooled over all 468 non-rigid points, the expression numbers are **not
+larger than before** (brows 0.10 vs 0.27 mm, eyes 0.02 vs 0.40 mm): the new edits move only the
+points of one group with a short falloff (brows 8 mm, cheek anchor 12 mm), and the other points
+stay exactly still, where the old ridge map moved many points a little. The meaningful figure is
+the points that move: brows 0.6 mm mean (up to 3 mm cap, σ 1.25 mm), eyes 0.4 mm, gaze 1.0 mm,
+cheeks 0.2 mm. These are of the order of the clip's own expression spread (1.3 mm) but not
+clearly above it, and cheeks/nose remain small because the MediaPipe cheek set gives a single
+anchor point. Whether this is enough for the classifier is untested; the head pose offset (4.7 mm,
+a rigid shift of the whole face against the hands) is the only face change well above the spread.
+The old score-offset bias (add then clip) is gone because the edit is now in landmarks.
+
+Seed-level noise: p95 columns are averaged over clips and seeds; the "moved" columns depend on
+the 0.1 mm threshold.
+
+### Status of the fixes in section 3
+
+| # | Status |
+|---|---|
+| F1 clip-level signature in the guard | done (`handshape_preserved`); signature change 11.2% to 0% |
+| F2 guard on `fingers.joint_coupled_noise` | done; 8.2% to 0% |
+| F3 PIP/DIP flexion only | done (off-axis 0) |
+| F4 thumb scaled by handshape, thumb-position feature in the guard | done; thumb tip 12.4 to 4.5 mm |
+| F5 fallback reported | done (`fallback`, `redraws`, `scale` in the draw); fallback 13% to 0% (the guard now halves the scale instead of giving up: mean scale 0.91) |
+| E1 pooled map with mm targets | replaced by direct landmark edits in mm (no regression map at all) |
+| E2 offsets not biased by clipping | done (landmark edits, scores derived from them) |
+| New: finger drift (`drift_fraction`), blinks (`face.blinks`), head pose (`face.head_pose`), face dropout (`temporal.face_dropout`) | done |
+
+One bug found while measuring: `ExpressionJitter.apply` crashed when any group was disabled and
+`frame_noise_mm` was 0 (shape mismatch). Fixed in `augmentations/face.py` with a regression test
+in `tests/test_week4_face.py`.
+
+### Still open
+
+- ASL-LEX per-sign gating of the finger ranges (selected fingers per gloss instead of the
+  median-state heuristic).
+- Finger-level dropout.
+- Upper-face transfer between clips.
+- Exclusion list of signs whose meaning depends on the face or finger detail jittered here.
+- Removing blinks already present in a clip (`face.blinks` only inserts).
+- Hand proportions (MANO betas) and rare-handshape oversampling, from section 3.
