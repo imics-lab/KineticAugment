@@ -6,8 +6,7 @@ from typing import Dict, List
 
 import numpy as np
 
-from kinetic_augment.generation.fitting import BODY_FITTED_MP
-from kinetic_augment.generation.frames import Frame
+from kinetic_augment.generation.frames import BODY_FITTED_MP, Frame
 
 
 def _mean(vals: List[float]) -> float:
@@ -37,6 +36,7 @@ def summarize(logs: List[dict]) -> dict:
 
     flagged_nf = [e for e in not_follow if e["violations"]]
     undamaged_nf = [e for e in not_follow if e["damage"] is None]
+    undamaged = [e for e in checked if e["damage"] is None]
     mpjpe = {}
     for kind in sorted(recall):
         sel = [e for e in damaged if e["damage"]["kind"] == kind]
@@ -49,6 +49,8 @@ def summarize(logs: List[dict]) -> dict:
         "recall": recall,
         "precision": _ratio(sum(e["damage"] is not None for e in flagged_nf), len(flagged_nf)),
         "fp_rate": _ratio(sum(bool(e["violations"]) for e in undamaged_nf), len(undamaged_nf)),
+        # follow_on frames included: every flagged undamaged checked frame counts
+        "fp_rate_raw": _ratio(sum(bool(e["violations"]) for e in undamaged), len(undamaged)),
         "mpjpe": mpjpe,
         "repass_rate": _ratio(sum(bool(e["passes_after_fix"]) for e in fixed), len(fixed)),
         "follow_on_count": sum(bool(e.get("follow_on")) for e in logs),

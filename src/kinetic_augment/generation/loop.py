@@ -70,9 +70,10 @@ def run_loop(
     dt = 1.0 / fps
     frames: List[Frame] = list(source[:k])  # output stream
     history: List[Frame] = list(source[:k])  # what the generator and checker see
-    hist_fits: List[FrameFit] = fitter.fit_clip(history)
+    # Single-frame fits, like every later frame, so all history fits come from one fitting mode.
+    hist_fits: List[FrameFit] = [fitter.fit(f) for f in history]
     log: List[dict] = []
-    prev_fixed = False
+    prev_damaged_fixed = False  # previous generated frame was damaged and the fixer changed it
 
     for t in range(k, len(source)):
         t0 = time.perf_counter()
@@ -103,9 +104,9 @@ def run_loop(
                 entry["fixed"] = True
                 entry["passes_after_fix"] = not check_frame(out_fit, hist_fits, dt, limits)
                 entry["mpjpe_after"] = _mpjpe(out_frame, source[t])
-                if mode == "free" and prop.damage is None and prev_fixed:
+                if mode == "free" and prop.damage is None and prev_damaged_fixed:
                     entry["follow_on"] = True
-        prev_fixed = entry["fixed"]
+        prev_damaged_fixed = entry["fixed"] and prop.damage is not None
 
         frames.append(out_frame)
         entry["seconds"] = time.perf_counter() - t0

@@ -33,6 +33,7 @@ def test_summarize_counts():
     assert s["recall"]["joint_jump"][0.06] == 0.5
     assert s["fp_rate"] == 1 / 8
     assert s["follow_on_count"] == 1
+    assert s["fp_rate_raw"] == 2 / 9  # follow_on frame included
     assert math.isclose(s["precision"], 1 / 2)
     assert s["repass_rate"] == 1.0
     assert math.isclose(s["seconds_per_frame"], 0.5)
@@ -74,3 +75,11 @@ def test_motion_jitter():
     # Masking the spiked landmark in the spiked frame removes it; those steps become NaN.
     frames[5].body_valid[13] = False
     assert motion_jitter(frames, 30.0) < 1e-6
+
+
+def test_summarize_fp_rate_raw_includes_follow_on():
+    logs = [_entry() for _ in range(6)] + [_entry(flagged=True)]
+    logs += [_entry(flagged=True, follow_on=True) for _ in range(2)]
+    s = summarize(logs)
+    assert s["fp_rate"] == 1 / 7
+    assert s["fp_rate_raw"] == 3 / 9

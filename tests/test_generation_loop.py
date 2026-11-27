@@ -119,3 +119,50 @@ def test_free_mode_counts_follow_on_separately():
     s = summarize(res.log)
     assert s["fp_rate"] == pytest.approx(expected)
     assert s["follow_on_count"] == len(follow)
+
+
+def test_clean_fixed_frame_does_not_make_next_flag_follow_on(monkeypatch):
+    """follow_on needs a damaged-and-fixed predecessor; an ordinary false positive is not one."""
+    from types import SimpleNamespace
+
+    from kinetic_augment.generation import loop as loop_mod
+    from kinetic_augment.generation.frames import Frame
+    from kinetic_augment.generation.standin import Damage, Proposal
+
+    def make(t):
+        body = np.zeros((33, 3))
+        body[0, 0] = t
+        return Frame(body, np.ones(33, bool), np.zeros((2, 21, 3)), np.zeros(2, bool))
+
+    source = [make(t) for t in range(14)]
+    flagged = {9, 10, 12, 13}  # 9 and 10: clean, back to back; 12 is damaged; 13 follows it
+    damaged = {12}
+
+    class Fitter:
+        def fit(self, frame):
+            return SimpleNamespace(
+                body_ok=True, hand_ok=np.zeros(2, bool), tag=int(frame.body[0, 0])
+            )
+
+    class Gen:
+        def propose(self, history, t):
+            d = (
+                Damage("joint_jump", "body", 13, 0.1, direction=(0.0, 1.0, 0.0))
+                if t in damaged
+                else None
+            )
+            return Proposal(source[t], d)
+
+    class Fixer:
+        def fix(self, frame, fit, viol, hist, dt):
+            return frame
+
+    monkeypatch.setattr(
+        loop_mod,
+        "check_frame",
+        lambda fit, h, dt, lim: [SimpleNamespace(kind="x")] if fit.tag in flagged else [],
+    )
+    monkeypatch.setattr(loop_mod.dataclasses, "asdict", lambda x: dict(vars(x)))
+    res = loop_mod.run_loop(Gen(), Fitter(), None, Fixer(), source, 30.0, k=8, mode="free")
+    follow = {e["t"] for e in res.log if e["follow_on"]}
+    assert follow == {13}  # not 10 (after a clean fixed frame)
