@@ -14,6 +14,7 @@
 | `Augmentation_Grounding.md` | Research-grounded catalogue of meaning-preserving augmentations (tiers, invariant checks, ASL-LEX gating), the augmentation trials (2026-10-11, Tier 1 rework 2026-10-29), and recommended ranges from the 2026-11-02 tolerance report |
 | `augmentation-evidence/` | Source-level evidence notes behind `Augmentation_Grounding.md` (sign linguistics, SLR augmentation literature) and the tolerance report with its notes, each claim with URL and verification label |
 | `GLOSSARY.md` | Defines terminology used throughout the framework documentation |
+| `Generation_Loop_Phase1.md` | Phase 1 results for the generate–check–fix loop: calibration false-positive rate, stand-in recall and repair numbers, targets met, findings and next steps |
 | `Mirror_Unsafe_Signs.md` | Which signs cannot be mirrored (absolute-direction glosses, HEART by caution), the blacklist, and a check of our 334 clips (all 39 glosses safe) |
 | `Week4_Decisions_and_Questions.md` | Brief week-4 decisions and open questions for the advisor (2026-11-11) |
 | `V1_Findings.md` | Presentation-ready summary of what V1 established: the result, findings, decisions, and open questions |
