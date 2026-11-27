@@ -8,4 +8,5 @@
 | `checks.py` | `Limits`, YAML save/load and `check_frame` (residual, angle, speed, accel violations; hands checked on bend only) |
 | `fitting.py` | `FrameFitter`: per-frame SMPL-X fit of body and hands (`FrameFit`, `BODY_FITTED_MP`) and reconstruction from edited rotations |
 | `frames.py` | `Frame` type, `HandClip` <-> frames conversion and the signer-disjoint split |
+| `standin.py` | Stand-in generator: replays a real clip and injects known damage (`StandInGenerator`, `apply_damage`, `Damage`, `Proposal`) |
 | `index.md` | This index |

@@ -48,6 +48,7 @@ Run with `pytest tests/` from the repo root.
 | `test_generation_calibration.py` | Tests limit calibration on synthetic fits (band and margin, own-data false positives, short clips, sparse joints) |
 | `test_generation_checks.py` | Tests limits YAML round trip and the per-frame checks (angle, bend, speed, accel, missing hand, residual) |
 | `test_generation_fitting.py` | Tests the per-frame SMPL-X fitter (clip fit, batching, missing shoulder, rotation round trip) and SMPL-X bone axes |
+| `test_generation_standin.py` | Tests the stand-in generator (damage rate, clean passthrough, angle detection, bone stretch, seed reproducibility) |
 | `test_image_proximity.py` | Tests image-space hand-to-head overlap, distance, region choice (front-most, back-facing ignored), hand point order and the head projection's scale and rotation |
 | `test_hand_depth.py` | Tests focal length, back-projection, hand scale, wrist targets on a synthetic perspective scene, and the depth-corrected pipeline on 20 pilot frames |
 | `test_face_pipeline.py` | Tests hand-near-face and the clip pipeline on 20 frames of a real pilot clip (valid head fits, residual, feature-file shapes) |
