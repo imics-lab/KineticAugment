@@ -105,7 +105,7 @@ def run_loop(
             viol = check_frame(fit, hist_fits, dt, limits, seed_context)
             entry["violations"] = [dataclasses.asdict(v) for v in viol]
             if viol:
-                out_frame = fixer.fix(frame, fit, viol, hist_fits, dt)
+                out_frame = fixer.fix(frame, fit, viol, hist_fits, dt, frames=history, t=t)
                 out_fit = fitter.fit_window(history + [out_frame], window)
                 entry["fixed"] = True
                 entry["passes_after_fix"] = not check_frame(

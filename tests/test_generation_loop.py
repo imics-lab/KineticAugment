@@ -155,7 +155,7 @@ def test_clean_fixed_frame_does_not_make_next_flag_follow_on(monkeypatch):
             return Proposal(source[t], d)
 
     class Fixer:
-        def fix(self, frame, fit, viol, hist, dt):
+        def fix(self, frame, fit, viol, hist, dt, *, frames=None, t=None):
             return frame
 
     monkeypatch.setattr(
@@ -169,3 +169,41 @@ def test_clean_fixed_frame_does_not_make_next_flag_follow_on(monkeypatch):
     res = loop_mod.run_loop(Gen(), Fitter(), None, Fixer(), source, 30.0, k=8, mode="free")
     follow = {e["t"] for e in res.log if e["follow_on"]}
     assert follow == {13}  # not 10 (after a clean fixed frame)
+
+
+def test_loop_passes_frames_and_t_to_fixer(monkeypatch):
+    """B and C need the accepted Frame history and the step; the loop passes both."""
+    from types import SimpleNamespace
+
+    from kinetic_augment.generation import loop as loop_mod
+    from kinetic_augment.generation.frames import Frame
+    from kinetic_augment.generation.standin import Proposal
+
+    def make(t):
+        body = np.zeros((33, 3))
+        body[0, 0] = t
+        return Frame(body, np.ones(33, bool), np.zeros((2, 21, 3)), np.zeros(2, bool))
+
+    source = [make(t) for t in range(11)]
+
+    class Fitter:
+        def fit_window(self, frames, window=8):
+            return SimpleNamespace(body_ok=True, hand_ok=np.zeros(2, bool))
+
+    class Gen:
+        def propose(self, history, t):
+            return Proposal(source[t], None)
+
+    calls = []
+
+    class Fixer:
+        def fix(self, frame, fit, viol, hist, dt, *, frames=None, t=None):
+            calls.append(([float(f.body[0, 0]) for f in frames], t))
+            return frame
+
+    monkeypatch.setattr(loop_mod, "check_frame", lambda *a, **k: [SimpleNamespace(kind="x")])
+    monkeypatch.setattr(loop_mod.dataclasses, "asdict", lambda x: dict(vars(x)))
+    loop_mod.run_loop(Gen(), Fitter(), None, Fixer(), source, 30.0, k=8, mode="free")
+    assert [t for _, t in calls] == [8, 9, 10]
+    for got, t in calls:
+        assert got == [float(i) for i in range(t)]  # history before step t
