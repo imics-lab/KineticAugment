@@ -155,6 +155,28 @@ def test_pelvis_rotation_reports_non_convergence(skeleton, monkeypatch):
     assert full_body.pelvis_rotation(landmarks, validity, skeleton) is None
 
 
+def test_translation_balances_shoulders_and_hip_centre(skeleton):
+    """With a torso of the wrong length, translation is the least-squares fit over the two
+    shoulders and the hip centre: their residuals cancel, and none of them is exact."""
+    from kinetic_augment.body_model.converter import fit_body, reconstruct_body
+
+    landmarks, validity = landmarks_from(skeleton, bent_pose(skeleton), offset=(0.2, -0.1, 1.5))
+    betas = np.zeros(10)
+    betas[:3] = [1.5, -1.0, 0.8]
+    other = skeleton.shaped(betas)  # the same pose read with another torso length
+    fit = fit_body(landmarks, validity, other, body="full")
+    recon = reconstruct_body(fit, skeleton)
+    residuals = np.array(
+        [
+            landmarks[11] - recon[11],
+            landmarks[12] - recon[12],
+            0.5 * (landmarks[23] + landmarks[24]) - 0.5 * (recon[23] + recon[24]),
+        ]
+    )
+    assert np.linalg.norm(residuals.sum(axis=0)) < 1e-9
+    assert np.linalg.norm(residuals, axis=1).min() > 1e-3
+
+
 def test_unobserved_leg_stays_at_rest_and_unplaced(skeleton):
     from kinetic_augment.body_model.converter import fit_body
 

@@ -25,6 +25,12 @@ coefficients: among bodies with equal proportions the most typical is returned,
 which is a convention, not a measurement of the signer. And the observed
 proportions carry MediaPipe's own biases, so the fitted body is the plausible
 human closest to MediaPipe's skeleton -- not the signer's anatomy.
+
+Full mode (`fit_shape(..., body="full")`) roots the body at the pelvis, so the
+torso length (hip midpoint to shoulder midpoint) and the four leg bone lengths
+also reach the landmarks. They are added as squared length errors
+(`TORSO_AND_LEG_PROPORTIONS`, `TORSO_AND_LEG_WEIGHT`) beside the arm quadratic,
+under the same plausibility bound. Arms mode is unchanged.
 """
 
 from dataclasses import dataclass
@@ -54,6 +60,23 @@ _CHAINS = {
     15: (LEFT_UPPER, LEFT_FORE),
     16: (WIDTH, RIGHT_UPPER, RIGHT_FORE),
 }
+
+# Full mode (`fit_shape(..., body="full")`) roots the body at the hips, so the torso and leg
+# lengths also reach the arms and feet. Each entry is (SMPL-X joint weights, MediaPipe landmark
+# weights); the length is the norm of the weighted sum of points. The torso runs between the hip
+# and shoulder *midpoints*: MediaPipe's hip landmarks are not joint centres (they sit 1.5-1.9x
+# wider than SMPL-X's hip joints on the ETRI clips), so hip width is deliberately not a target.
+TORSO_AND_LEG_PROPORTIONS = [
+    ({16: 0.5, 17: 0.5, 1: -0.5, 2: -0.5}, {11: 0.5, 12: 0.5, 23: -0.5, 24: -0.5}),  # torso
+    ({4: 1.0, 1: -1.0}, {25: 1.0, 23: -1.0}),  # left thigh
+    ({7: 1.0, 4: -1.0}, {27: 1.0, 25: -1.0}),  # left shin
+    ({5: 1.0, 2: -1.0}, {26: 1.0, 24: -1.0}),  # right thigh
+    ({8: 1.0, 5: -1.0}, {28: 1.0, 26: -1.0}),  # right shin
+]
+# Weight of a torso or leg length's squared error (m^2 per observed frame) against the arms'
+# summed squared round-trip error (m^2 per landmark per frame). One metre of length error moves the
+# landmarks below it by about one metre, so the two are weighed alike.
+TORSO_AND_LEG_WEIGHT = 1.0
 
 # Accept a body whose arm proportions are no more unusual than 95% of SMPL-X's.
 PLAUSIBILITY = 0.95
@@ -132,8 +155,55 @@ def round_trip_quadratic(landmarks: np.ndarray, validity: np.ndarray) -> RoundTr
     return RoundTripQuadratic(H=H, b=b, c=c, frames=frames)
 
 
+@dataclass
+class LengthTerms:
+    """Summed squared error of observed lengths: error(l) = sum_k n_k l_k^2 - 2 s_k l_k + q_k."""
+
+    n: np.ndarray
+    s: np.ndarray
+    q: np.ndarray
+
+    def error(self, lengths: np.ndarray) -> float:
+        return float(np.sum(self.n * lengths ** 2 - 2.0 * self.s * lengths + self.q))
+
+    def gradient(self, lengths: np.ndarray) -> np.ndarray:
+        """d error / d lengths."""
+        return 2.0 * (self.n * lengths - self.s)
+
+
+def torso_and_leg_terms(landmarks: np.ndarray, validity: np.ndarray) -> LengthTerms:
+    """
+    Observed torso and leg lengths over a clip (`TORSO_AND_LEG_PROPORTIONS`), as `LengthTerms`.
+    A length enters only from frames where every landmark it is measured from is usable.
+    """
+    landmarks = np.asarray(landmarks, dtype=np.float64)
+    usable = np.asarray(validity, dtype=bool) & np.isfinite(landmarks).all(axis=-1)
+    size = len(TORSO_AND_LEG_PROPORTIONS)
+    n, s, q = np.zeros(size), np.zeros(size), np.zeros(size)
+    for k, (_, mp_weights) in enumerate(TORSO_AND_LEG_PROPORTIONS):
+        rows = list(mp_weights)
+        seen = usable[:, rows].all(axis=1)
+        if not seen.any():
+            continue
+        weights = np.array([mp_weights[r] for r in rows])
+        lengths = np.linalg.norm(
+            np.einsum("r,trc->tc", weights, landmarks[seen][:, rows]), axis=1
+        )
+        n[k], s[k], q[k] = len(lengths), lengths.sum(), (lengths ** 2).sum()
+    return LengthTerms(n=n, s=s, q=q)
+
+
+def _weighted_offsets(skeleton, weights_list):
+    """Template offsets (P, 3) and shape bases (P, 3, B) of weighted joint sums."""
+    offsets = np.array([sum(w * skeleton.joint_template[j] for j, w in weights.items())
+                        for weights in weights_list])
+    bases = np.array([sum(w * skeleton.joint_shapedirs[j] for j, w in weights.items())
+                      for weights in weights_list])
+    return offsets, bases
+
+
 def fit_shape(landmarks: np.ndarray, validity: np.ndarray, skeleton,
-              plausibility: float = PLAUSIBILITY) -> np.ndarray:
+              plausibility: float = PLAUSIBILITY, body: str = "arms") -> np.ndarray:
     """
     One body shape for a clip: the betas with the lowest round-trip error whose
     arm proportions are no more unusual than `plausibility` of SMPL-X's bodies.
@@ -145,13 +215,20 @@ def fit_shape(landmarks: np.ndarray, validity: np.ndarray, skeleton,
         plausibility: quantile of SMPL-X's shape distribution the fitted body must
             fall within. 1.0 removes the bound, for diagnostics only: the fit then
             matches MediaPipe's proportions with bodies no human has.
+        body: `"arms"` fits the arm proportions alone. `"full"`, for `fit_body(...,
+            body="full")`, also fits the torso and leg lengths (`TORSO_AND_LEG_PROPORTIONS`,
+            weighted by `TORSO_AND_LEG_WEIGHT`).
 
     Returns:
         (skeleton.num_betas,) betas; zeros when no frame can be fitted.
     """
+    if body not in ("arms", "full"):
+        raise ValueError(f"unknown body mode {body!r}; expected 'arms' or 'full'")
     quadratic = round_trip_quadratic(landmarks, validity)
     observable = int(np.count_nonzero(np.diag(quadratic.H) > 0))
     num_betas = skeleton.num_betas
+    if body == "full":
+        return _fit_full_shape(landmarks, validity, skeleton, plausibility, quadratic, observable)
     if quadratic.frames == 0 or observable == 0:
         return np.zeros(num_betas)
 
@@ -171,6 +248,48 @@ def fit_shape(landmarks: np.ndarray, validity: np.ndarray, skeleton,
                     + 2.0 * _TIE_BREAK * betas)
         return value, gradient
 
+    return _minimise_in_plausible_region(objective, observable, num_betas, plausibility)
+
+
+def _fit_full_shape(landmarks, validity, skeleton, plausibility, quadratic, observable):
+    """`fit_shape(..., body="full")`: the arm quadratic plus the torso and leg length terms."""
+    terms = torso_and_leg_terms(landmarks, validity)
+    extra = terms.n > 0
+    observable += int(np.count_nonzero(extra))
+    num_betas = skeleton.num_betas
+    if observable == 0:
+        return np.zeros(num_betas)
+
+    pairs = [{a: -1.0, b: 1.0} for (a, b), _ in ARM_PROPORTIONS]
+    pairs += [joints for joints, _ in TORSO_AND_LEG_PROPORTIONS]
+    offsets, bases = _weighted_offsets(skeleton, pairs)
+    arms = len(ARM_PROPORTIONS)
+
+    def error_and_gradient(lengths):
+        arm, rest = lengths[:arms], lengths[arms:]
+        value = quadratic.error(arm) + TORSO_AND_LEG_WEIGHT * terms.error(rest)
+        grad = np.concatenate([
+            2.0 * (quadratic.H @ arm - quadratic.b),
+            TORSO_AND_LEG_WEIGHT * terms.gradient(rest),
+        ])
+        return value, grad
+
+    template = np.linalg.norm(offsets, axis=1)
+    scale = max(error_and_gradient(template)[0], 1e-300)
+
+    def objective(betas):
+        bones = offsets + bases @ betas
+        lengths = np.linalg.norm(bones, axis=1)
+        jacobian = np.einsum("pc,pck->pk", bones / lengths[:, None], bases)
+        value, grad = error_and_gradient(lengths)
+        return (value / scale + _TIE_BREAK * betas @ betas,
+                jacobian.T @ grad / scale + 2.0 * _TIE_BREAK * betas)
+
+    return _minimise_in_plausible_region(objective, observable, num_betas, plausibility)
+
+
+def _minimise_in_plausible_region(objective, observable, num_betas, plausibility):
+    """Minimise `objective` over betas within the chi-square plausibility ball."""
     # The fitted betas span at most as many directions as there are observed
     # proportions, so that is the chi-square's number of degrees of freedom.
     radius = np.sqrt(chi2.ppf(plausibility, df=min(observable, num_betas)))
@@ -179,7 +298,6 @@ def fit_shape(landmarks: np.ndarray, validity: np.ndarray, skeleton,
         "fun": lambda betas: radius ** 2 - betas @ betas,
         "jac": lambda betas: -2.0 * betas,
     }]
-
     result = minimize(objective, np.zeros(num_betas), jac=True, method="SLSQP",
                       constraints=constraints, options={"maxiter": 1000, "ftol": 1e-15})
     betas = result.x

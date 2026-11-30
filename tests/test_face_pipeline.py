@@ -164,11 +164,22 @@ def test_unknown_body_mode_raises():
 
 
 @requires_face_assets
-def test_full_mode_mixes_pelvis_rooted_and_fallback_frames():
+def test_full_mode_mixes_pelvis_rooted_and_fallback_frames(monkeypatch):
     from dataclasses import replace
 
+    from kinetic_augment.body_model import face_pipeline
     from kinetic_augment.body_model.face_pipeline import run_clip
 
+    # Full mode fits its own body shape (torso and legs too); record that it asks for it, then
+    # fit both modes on the arms shape so fallback frames can be compared with arms mode exactly.
+    modes = []
+    arms_shape = face_pipeline.fit_shape
+
+    def same_shape(pose, ok, skeleton, body="arms"):
+        modes.append(body)
+        return arms_shape(pose, ok, skeleton)
+
+    monkeypatch.setattr(face_pipeline, "fit_shape", same_shape)
     hands, face, models = _load_pilot()
     span = np.arange(0, 21)
     hidden = span % 3 == 0  # hips unreliable on every third frame only
@@ -178,6 +189,7 @@ def test_full_mode_mixes_pelvis_rooted_and_fallback_frames():
     hands = replace(hands, pose_visibility=visibility)
     arms = run_clip(hands, face, models, frames=span)
     full = run_clip(hands, face, models, frames=span, body_mode="full")
+    assert modes == ["arms", "full"]
     assert full.body_ok.all()
     np.testing.assert_array_equal(full.pelvis_rooted, ~hidden)
     arm_joints = list(range(16, 22))

@@ -12,7 +12,7 @@ pelvis instead:
      equal shares over spine joints 3, 6 and 9, so the three compose to it exactly.
   3. Arm and leg bones by swing IK below that torso. Unobserved leg bones stay at rest and are not
      placed; unobserved arm bones hang as in arms mode.
-  4. Translation that puts the posed hip centre on the observed one.
+  4. Translation by least squares over the two shoulders and the hip centre.
   5. Neck and head from the nose and the ears (else the eyes), coarsely (`coarse_head`): the face
      rows are flagged `BodyFit.coarse`, never `placed`.
 
@@ -298,13 +298,23 @@ def fit_full_body(landmarks: np.ndarray, validity: np.ndarray, skeleton) -> Body
     rotations = _hang_unplaced_bones(rotations, skeleton, placed)
     posed = forward_kinematics(rotations, skeleton)
 
+    # Least squares over the two shoulders and the hip centre (equal weights): when MediaPipe's
+    # torso is not the body's length, the gap is shared rather than all put on the arms.
     hips_obs = 0.5 * (landmarks[LEFT_HIP_MP] + landmarks[RIGHT_HIP_MP])
     hips_posed = 0.5 * (posed[LEFT_HIP_SMPLX] + posed[RIGHT_HIP_SMPLX])
+    transl = np.mean(
+        [
+            landmarks[LEFT_SHOULDER_MP] - posed[LEFT_SHOULDER_SMPLX],
+            landmarks[RIGHT_SHOULDER_MP] - posed[RIGHT_SHOULDER_SMPLX],
+            hips_obs - hips_posed,
+        ],
+        axis=0,
+    )
 
     fit = BodyFit(
         body_pose=rotations[1:22].reshape(63).copy(),
         global_orient=rotations[0].copy(),
-        transl=hips_obs - hips_posed,
+        transl=transl,
         betas=np.array(getattr(skeleton, "betas", np.zeros(NUM_BETAS)), dtype=np.float64),
         placed=placed,
         body="full",

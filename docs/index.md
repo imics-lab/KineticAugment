@@ -13,6 +13,7 @@
 | `Augmentation_Validation_Proposal.md` | Claude-reviewed design for raw MediaPipe validation: missingness, per-part coverage, mathematical tests, compatibility inventory, and implementation gates |
 | `Augmentation_Grounding.md` | Research-grounded catalogue of meaning-preserving augmentations (tiers, invariant checks, ASL-LEX gating), the augmentation trials (2026-10-11, Tier 1 rework 2026-10-29), and recommended ranges from the 2026-11-02 tolerance report |
 | `augmentation-evidence/` | Source-level evidence notes behind `Augmentation_Grounding.md` (sign linguistics, SLR augmentation literature) and the tolerance report with its notes, each claim with URL and verification label |
+| `ETRI_Full_Body_Round_Trip.md` | Full-mode round trip on the four ETRI clips: arm quality bar before/after, group errors, why the arms drifted, the full-mode shape and translation fixes |
 | `ETRI_Hands23_vs_MediaPipe.md` | Hands23 vs MediaPipe (Hands and the object detector) for hands and held objects on the four ETRI sample clips; why Hands23 replaced the object detector |
 | `GLOSSARY.md` | Defines terminology used throughout the framework documentation |
 | `Generation_Loop_Phase1.md` | Phase 1 results for the generate–check–fix loop: calibration false-positive rate, stand-in recall and repair numbers, targets met, findings and next steps |

@@ -211,7 +211,8 @@ def run_clip(
     usable. `contact_valid` remains false until contact has independent calibration.
 
     `body_mode="full"` fits the body from the pelvis (`fit_body(..., body="full")`), falling back
-    to the arms-mode fit on frames with an unreliable hip. It also keeps hands valid without a
+    to the arms-mode fit on frames with an unreliable hip, on a body shape fitted to the torso and
+    leg lengths as well as the arms (`fit_shape(..., body="full")`). It also keeps hands valid without a
     reliable face: the head requirement of `geometry_valid` is dropped, and a frame with no face
     keeps the body fit's coarse neck and head instead of zeroing them. `pose_placed`,
     `pose_coarse` and `pelvis_rooted` are filled in this mode only.
@@ -230,7 +231,7 @@ def run_clip(
         raise ValueError("frames contains an out-of-range source frame index")
     pose = hands.pose_world.astype(np.float64)
     ok = np.isfinite(pose).all(axis=-1) & (hands.pose_visibility >= VISIBILITY_THRESHOLD)
-    betas = fit_shape(pose, ok, models.skeleton)
+    betas = fit_shape(pose, ok, models.skeleton, body=body_mode)
     body = models.skeleton.shaped(betas)
     template = head_template(body, models.corr)
     surface = build_head_surface(body, models.corr, models.model_dir)
