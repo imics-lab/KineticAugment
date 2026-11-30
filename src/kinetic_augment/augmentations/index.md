@@ -22,4 +22,5 @@
 | `timing.py` | Week-4 temporal augmentations: time warp modes (uniform, varied speed, slowed segment), frame dropping (rate or random with a gap limit; none/hold/interpolate fill) and hand-dropout runs |
 | `tier1.py` | Tier 1 augmentations (Augmentation_Grounding.md §3: mirror, view, duration, arm joints, scale, uncentre) with a weak-perspective camera that keeps the hands in frame; not in the registry or `Pipeline` |
 | `report.py` | `measure(base, aug, aligned)`: wrist movement, bone-length change, wrist jitter ratio, face rigidity, closest hand-to-face distance and in-frame share for one augmented run |
+| `contact.py` | Hands23 contact track per anatomical hand (side matching by nearest pose wrist), contact windows (hysteresis rule, body cross-check confidence), and comparison with hand-labelled windows; data only, nothing enforces contact |
 | `index.md` | This index |
