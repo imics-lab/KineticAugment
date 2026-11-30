@@ -164,3 +164,26 @@ def test_export_without_cache_leaves_clip_json_unchanged(tmp_path):
 
     assert "readback" not in json.loads((out / "clips" / "2.json").read_text())
     assert json.loads((out / "clips" / "index.json").read_text())[0]["readback"] is False
+
+
+def test_load_readback_handles_nan_pose_rows_and_all_nan_frames(tmp_path):
+    path = _write_cache(tmp_path, "2")
+    with np.load(path) as d:
+        arrays = {k: d[k] for k in d.files}
+    arrays["pose_image"][0, 5] = np.nan
+    arrays["pose_image"][1] = np.nan
+    np.savez(path, **arrays)
+
+    rb = mod.load_readback(path, n_frames=3)
+
+    assert rb["frames"][2] is None
+    pose = rb["frames"][0]["pose"]
+    assert len(pose) == 33 and pose[5] is None and pose[4] == [0.3, 0.3]
+    assert rb["frames"][0]["obs"][5] == 0
+    json.dumps(rb, allow_nan=False)
+
+
+def test_load_readback_maps_window_rows_to_source_frames(tmp_path):
+    path = _write_cache(tmp_path, "2")  # rows 0, 1 are source frames 0, 2; window is rows 0-1
+    rb = mod.load_readback(path, n_frames=3)
+    assert (rb["windows"][0]["start"], rb["windows"][0]["end"]) == (0, 2)

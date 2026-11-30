@@ -105,7 +105,9 @@ def load_readback(cache_npz, n_frames):
     Read-back landmarks and contact windows from a `<n>_full.npz` cache, or None without one.
 
     Returns {"frames": [...], "windows": [...]}; frames are placed at their source index (others
-    null). Each frame has "pose" (33 x [x, y] image coordinates), "obs" (0 not observed,
+    null, as is a frame whose pose is entirely non-finite; window start/end are mapped from
+    clip rows to source frames). Each frame has "pose" (33 x [x, y] image coordinates, null for a
+    non-finite row), "obs" (0 not observed,
     1 observed, 2 coarse) and "left"/"right" hands (21 x [x, y], null when not fitted).
     """
     if cache_npz is None or not Path(cache_npz).exists():
@@ -124,15 +126,28 @@ def load_readback(cache_npz, n_frames):
     for row, t in enumerate(source):
         if not 0 <= t < n_frames:
             continue
+        rows_ok = np.isfinite(pose[row]).all(axis=-1)
+        if not rows_ok.any():
+            continue
         obs = np.ones(33, dtype=int) if observed is None else observed[row].astype(int)
         if coarse is not None:
             obs = np.where(coarse[row], 2, obs)
-        frame = {"pose": _points(pose[row]), "obs": obs.tolist(), "left": None, "right": None}
+        obs = np.where(rows_ok, obs, 0)
+        points = [
+            np.round(pose[row, i].astype(np.float64), DECIMALS).tolist() if rows_ok[i] else None
+            for i in range(33)
+        ]
+        frame = {"pose": points, "obs": obs.tolist(), "left": None, "right": None}
         if hands is not None:
             for s, side in enumerate(("left", "right")):
                 if valid is None or valid[row, s]:
                     frame[side] = _points(hands[row, s])
         frames[t] = frame
+    # Contact windows index clip rows (end inclusive); the viewer wants source frames.
+    for w in windows:
+        last = len(source) - 1
+        w["start"] = int(source[min(max(int(w["start"]), 0), last)])
+        w["end"] = int(source[min(max(int(w["end"]), 0), last)])
     return {"frames": frames, "windows": windows}
 
 

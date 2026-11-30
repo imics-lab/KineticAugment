@@ -158,13 +158,14 @@ function drawReadback(ctx, f) {
   if (els.showPose.checked) {
     ctx.lineWidth = 2 * scale; ctx.strokeStyle = col.readback;
     for (const [a, b] of POSE_EDGES) {
-      if (rb.obs[a] === 0 || rb.obs[b] === 0) continue;
+      if (!rb.pose[a] || !rb.pose[b] || rb.obs[a] === 0 || rb.obs[b] === 0) continue;
       ctx.globalAlpha = rb.obs[a] === 2 || rb.obs[b] === 2 ? 0.35 : 1;
       const [ax, ay] = project(rb.pose[a], v), [bx, by] = project(rb.pose[b], v);
       ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
     }
     ctx.setLineDash([]);
     rb.pose.forEach((p, i) => {
+      if (!p) return;
       const [x, y] = project(p, v);
       ctx.globalAlpha = rb.obs[i] === 2 ? 0.35 : 1;
       ctx.lineWidth = 1.5 * scale; ctx.strokeStyle = col.readback; ctx.fillStyle = col.readback;
