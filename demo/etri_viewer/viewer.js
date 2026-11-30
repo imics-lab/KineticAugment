@@ -17,6 +17,7 @@ const HAND_EDGES = [
 const POSE_LEFT = new Set([1, 2, 3, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31]);
 const POSE_RIGHT = new Set([4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32]);
 const VIS_MIN = 0.5;
+const ROW_LABEL_W = 74;
 const CANVAS_W = 960;
 const CANVAS_H = 540;
 
@@ -29,6 +30,7 @@ const els = {
   showPose: $("show-pose"), showHands: $("show-hands"), showFace: $("show-face"),
   crop: $("crop"), status: $("status"), video: $("video"), ds: $("ds"),
   showH23: $("show-h23"), h23List: $("h23-list"),
+  showReadback: $("show-readback"), contactList: $("contact-list"),
 };
 const lctx = els.left.getContext("2d");
 const rctx = els.right.getContext("2d");
@@ -36,7 +38,8 @@ const tctx = els.timeline.getContext("2d");
 for (const c of [els.left, els.right]) { c.width = CANVAS_W; c.height = CANVAS_H; }
 
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const COLORS = () => ({ left: css("--left"), right: css("--right"), mid: css("--mid"), miss: css("--miss") });
+const COLORS = () => ({ left: css("--left"), right: css("--right"), mid: css("--mid"), miss: css("--miss"),
+  readback: css("--readback"), object: css("--contact-object"), body: css("--contact-body") });
 
 let index = [];
 let clip = null;       // exported JSON for the current clip
@@ -144,6 +147,51 @@ function drawLandmarks(ctx, f) {
   }
 }
 
+// Read-back: the landmarks read back from the fitted SMPL-X body (dashed, --readback colour).
+// obs per pose row: 0 not observed (hollow dot), 1 observed, 2 coarse (dimmed).
+function drawReadback(ctx, f) {
+  const rb = clip.readback && clip.readback.frames[frame];
+  if (!rb) return;
+  const v = view(), col = COLORS();
+  const scale = 1.5 * Math.max(1, Math.min(2.5, clip.height / v.h));
+  ctx.setLineDash([6, 4]);
+  if (els.showPose.checked) {
+    ctx.lineWidth = 2 * scale; ctx.strokeStyle = col.readback;
+    for (const [a, b] of POSE_EDGES) {
+      if (rb.obs[a] === 0 || rb.obs[b] === 0) continue;
+      ctx.globalAlpha = rb.obs[a] === 2 || rb.obs[b] === 2 ? 0.35 : 1;
+      const [ax, ay] = project(rb.pose[a], v), [bx, by] = project(rb.pose[b], v);
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    rb.pose.forEach((p, i) => {
+      const [x, y] = project(p, v);
+      ctx.globalAlpha = rb.obs[i] === 2 ? 0.35 : 1;
+      ctx.lineWidth = 1.5 * scale; ctx.strokeStyle = col.readback; ctx.fillStyle = col.readback;
+      ctx.beginPath(); ctx.arc(x, y, 2.5 * scale, 0, Math.PI * 2);
+      if (rb.obs[i] === 0) ctx.stroke(); else ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+  }
+  ctx.setLineDash([6, 4]);
+  if (els.showHands.checked) {
+    for (const s of ["left", "right"]) {
+      if (!rb[s]) continue;
+      ctx.lineWidth = 1.5 * scale; ctx.strokeStyle = col.readback;
+      for (const [a, b] of HAND_EDGES) {
+        const [ax, ay] = project(rb[s][a], v), [bx, by] = project(rb[s][b], v);
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+      }
+    }
+  }
+  ctx.setLineDash([]);
+}
+
+// Contact windows (0-based frames, end inclusive) that cover frame t.
+function contactAt(t) {
+  return clip.readback ? clip.readback.windows.filter((w) => w.start <= t && t <= w.end) : [];
+}
+
 function h23Hands(t) {
   if (!clip.hands23 || !els.showH23.checked) return [];
   return clip.hands23.frames[t] || [];
@@ -204,7 +252,7 @@ function drawKinect(ctx) {
 function drawTimeline() {
   const c = els.timeline;
   const dpr = window.devicePixelRatio || 1;
-  const nRows = 4 + (clip.hands23 ? 3 : 0);
+  const nRows = 4 + (clip.hands23 ? 3 : 0) + (clip.readback ? 2 : 0);
   c.style.height = `${nRows * 16}px`;
   const w = c.clientWidth, h = c.clientHeight;
   if (c.width !== w * dpr || c.height !== h * dpr) { c.width = w * dpr; c.height = h * dpr; }
@@ -223,7 +271,10 @@ function drawTimeline() {
     rows.push(["H23 R hand", (f, t) => any(t, (h) => h.side === "right"), col.right]);
     rows.push(["H23 holding", (f, t) => any(t, (h) => h.obj_box), css("--ink")]);
   }
-  const labelW = 74, rowH = h / rows.length;
+  if (clip.readback) {
+    rows.push(["contact L", null, col.left], ["contact R", null, col.right]);
+  }
+  const labelW = ROW_LABEL_W, rowH = h / rows.length;
   const n = clip.n_frames, bw = (w - labelW) / n;
   tctx.font = "11px -apple-system, sans-serif";
   tctx.textBaseline = "middle";
@@ -231,6 +282,17 @@ function drawTimeline() {
     const y = r * rowH;
     tctx.fillStyle = css("--muted");
     tctx.fillText(name, 2, y + rowH / 2);
+    if (!get) {  // contact row: one bar per window, coloured by kind
+      const side = name.endsWith("L") ? "left" : "right";
+      tctx.fillStyle = col.miss;
+      tctx.fillRect(labelW, y + 2, n * bw, rowH - 4);
+      for (const win of clip.readback.windows) {
+        if (win.hand !== side) continue;
+        tctx.fillStyle = col[win.kind] || col.mid;
+        tctx.fillRect(labelW + win.start * bw, y + 2, Math.max((win.end - win.start + 1) * bw, 1), rowH - 4);
+      }
+      return;
+    }
     for (let i = 0; i < n; i++) {
       tctx.fillStyle = get(clip.frames[i], i) ? color : col.miss;
       tctx.fillRect(labelW + i * bw, y + 2, Math.max(bw, 1), rowH - 4);
@@ -244,7 +306,10 @@ function render() {
   if (!clip) return;
   const f = clip.frames[frame];
   drawVideo(lctx, els.video);
-  if (els.overlay.checked) drawLandmarks(lctx, f);
+  if (els.overlay.checked) {
+    drawLandmarks(lctx, f);
+    if (els.showReadback.checked) drawReadback(lctx, f);
+  }
   const h23 = h23Hands(frame);
   drawH23(lctx, h23);
   if (els.rightMode.value === "kinect" && entry.ds) {
@@ -252,9 +317,16 @@ function render() {
   } else {
     rctx.fillStyle = "#000";
     rctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-    drawLandmarks(rctx, f);
+    if (els.rightMode.value === "readback") drawReadback(rctx, f);
+    else {
+      drawLandmarks(rctx, f);
+      if (els.showReadback.checked) drawReadback(rctx, f);
+    }
     drawH23(rctx, h23);
   }
+  els.contactList.textContent = !clip.readback ? "No read-back for this clip"
+    : "Contact: " + (contactAt(frame).map((w) => `${w.hand} ${w.kind} ${w.start}-${w.end} ` +
+      `(${Number(w.confidence).toFixed(2)})`).join(" · ") || "none at this frame");
   els.h23List.textContent = !clip.hands23 ? "No Hands23 results for this clip"
     : clip.hands23.frames[frame] === null ? "Hands23: frame not processed"
     : "Hands23: " + (h23.length ? h23.map((h) => `${h.side} hand ${h.score} (${h.contact}, ${h.grasp}` +
@@ -329,6 +401,9 @@ async function loadClip(id) {
   frame = 0;
   els.scrub.max = clip.n_frames - 1;
   els.rightMode.querySelector('option[value="kinect"]').disabled = !entry.ds;
+  els.rightMode.querySelector('option[value="readback"]').disabled = !entry.readback;
+  if (els.rightMode.value === "readback" && !entry.readback) els.rightMode.value = "landmarks";
+  els.showReadback.disabled = !entry.readback;
   els.coverage.innerHTML = Object.entries(clip.coverage)
     .map(([k, v]) => `<span class="chip${v < 0.5 ? " low" : ""}">${k} <b>${Math.round(v * 100)}%</b></span>`)
     .join("");
@@ -364,16 +439,17 @@ els.video.addEventListener("seeked", () => { syncDs(); if (!playing) render(); }
 els.ds.addEventListener("seeked", () => { if (!playing) render(); });
 els.video.addEventListener("ended", () => setPlaying(false));
 els.rightMode.addEventListener("change", () => {
-  els.rightTitle.textContent = els.rightMode.value === "kinect" ? "Kinect render" : "Extracted landmarks";
+  els.rightTitle.textContent = { kinect: "Kinect render", readback: "Read-back landmarks" }[
+    els.rightMode.value] || "Extracted landmarks";
   syncDs();
   render();
 });
-for (const el of [els.overlay, els.showPose, els.showHands, els.showFace, els.crop, els.showH23]) {
+for (const el of [els.overlay, els.showPose, els.showHands, els.showFace, els.crop, els.showH23, els.showReadback]) {
   el.addEventListener("change", render);
 }
 els.timeline.addEventListener("click", (ev) => {
   const r = els.timeline.getBoundingClientRect();
-  const labelW = 74;
+  const labelW = ROW_LABEL_W;
   const t = Math.floor(((ev.clientX - r.left - labelW) / (r.width - labelW)) * clip.n_frames);
   setPlaying(false);
   seek(t);

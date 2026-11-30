@@ -17,7 +17,7 @@ Run from the repo root.
 | `download_models.py` | Check SMPL-X model files (`--check`), fetch MediaPipe face assets (`--face`), print setup guidance |
 | `evaluate_round_trip.py` | One-stop body + hand round-trip evaluation on any footage: extracts MediaPipe landmarks, scores SMPL-X body and MANO/SMPL-X hand round trips, writes a JSON report, optionally renders videos |
 | `export_hand_variants.py` | Saves every clip's hands under both hand pipelines (one shape per track, with and without a per-frame scale) for a classifier comparison |
-| `export_etri_viewer.py` | Exports ETRI sample clips (RGB + Kinect render videos, per-frame MediaPipe image landmarks as JSON) for the `demo/etri_viewer/` side-by-side viewer |
+| `export_etri_viewer.py` | Exports ETRI sample clips (RGB + Kinect render videos, per-frame MediaPipe image landmarks as JSON, plus read-back landmarks and contact windows from the round-trip cache) for the `demo/etri_viewer/` side-by-side viewer |
 | `run_etri_round_trip.py` | Runs the ETRI sample clips through the full-body and arms-mode round trips, caches the full-mode clip and writes the per-group error report (`data/etri_activity3d/{cache,report}/`, optional hand labels in `contact_labels/`) |
 | `run_hands23.py` | Runs the Hands23 hand-object detector (hand boxes, side, contact state, grasp, held-object and second-object boxes) on a person crop of each ETRI frame; runs in `.venv-hands23` (setup in `external/index.md`); writes `data/etri_activity3d/hands23/` |
 | `extract_hand_landmarks.py` | Extracts MediaPipe hand world and image landmarks with the paired pose and a geometric left/right assignment |

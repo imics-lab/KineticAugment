@@ -27,6 +27,7 @@
         <label>Show
           <select id="right-mode">
             <option value="landmarks">MediaPipe landmarks</option>
+            <option value="readback">Read-back landmarks (SMPL-X)</option>
             <option value="kinect">Kinect depth/skeleton render</option>
           </select>
         </label>
@@ -58,6 +59,7 @@
       <label><input type="checkbox" id="show-pose" checked> Pose</label>
       <label><input type="checkbox" id="show-hands" checked> Hands</label>
       <label><input type="checkbox" id="show-face" checked> Face</label>
+      <label><input type="checkbox" id="show-readback"> Read-back (dashed)</label>
       <label><input type="checkbox" id="crop" checked> Follow person</label>
       <span id="status" class="status"></span>
     </div>
@@ -65,10 +67,16 @@
       <label><input type="checkbox" id="show-h23" checked> Hands23 hands and held objects</label>
       <span id="h23-list" class="status"></span>
     </div>
+    <div class="toggles" id="contact-controls">
+      <span id="contact-list" class="status"></span>
+    </div>
     <p class="legend">
       <span class="sw sw-left"></span> person's left
       <span class="sw sw-right"></span> person's right
       <span class="sw sw-mid"></span> centre / face
+      <span class="sw sw-readback"></span> read-back from SMPL-X (dashed; hollow = not observed, dim = coarse)
+      <span class="sw sw-contact-object"></span> contact: object
+      <span class="sw sw-contact-body"></span> contact: body
       <span class="sw sw-h23"></span> Hands23 held object (line to its hand; dashed = second object)
       · Kinect render has its own frame rate and length, so it is aligned by fraction of clip, not frame-exact.
     </p>

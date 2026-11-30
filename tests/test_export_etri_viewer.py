@@ -91,3 +91,76 @@ def test_export_attaches_hands23_with_skipped_frames_as_null(tmp_path):
     assert clip["hands23"]["frames"] == [[hand], None, None]
     assert clip["hands23"]["meta"]["stride"] == 2
     assert json.loads((out / "clips" / "index.json").read_text())[0]["hands23"] is True
+
+
+def _write_cache(folder, cid, absent=()):
+    """A minimal `<id>_full.npz`: readback rows for source frames 0 and 2 of a 3-frame clip."""
+    rows = 2
+    observed = np.ones((rows, 33), dtype=bool)
+    observed[1, 25] = False
+    coarse = np.zeros((rows, 33), dtype=bool)
+    coarse[:, :11] = True
+    hand_valid = np.array([[True, False], [False, False]])
+    arrays = dict(
+        frames=np.array([0, 2]),
+        pose_image=np.full((rows, 33, 2), 0.3),
+        pose_observed=observed,
+        pose_coarse=coarse,
+        hands_image=np.full((rows, 2, 21, 2), 0.6),
+        hand_valid=hand_valid,
+        contact_windows_json=np.array(
+            json.dumps(
+                [{"hand": "left", "kind": "object", "start": 0, "end": 1, "confidence": 0.9}]
+            )
+        ),
+    )
+    for key in absent:
+        arrays[key] = np.zeros(0)
+    np.savez(folder / f"{cid}_full.npz", **arrays)
+    return folder / f"{cid}_full.npz"
+
+
+def test_load_readback_places_frames_and_codes_masks(tmp_path):
+    rb = mod.load_readback(_write_cache(tmp_path, "2"), n_frames=3)
+    assert rb["frames"][1] is None
+    assert rb["frames"][2]["obs"][25] == 0 and rb["frames"][0]["obs"][0] == 2
+    assert rb["frames"][0]["obs"][25] == 1 and len(rb["frames"][0]["pose"]) == 33
+    assert rb["frames"][0]["left"] is not None and rb["frames"][0]["right"] is None
+    assert rb["frames"][2]["left"] is None
+    assert rb["windows"][0]["hand"] == "left"
+
+
+def test_load_readback_treats_empty_arrays_as_absent(tmp_path):
+    path = _write_cache(tmp_path, "2", absent=("pose_observed", "pose_coarse", "hands_image"))
+    rb = mod.load_readback(path, n_frames=3)
+    assert rb["frames"][0]["obs"] == [1] * 33
+    assert rb["frames"][0]["left"] is None
+    assert mod.load_readback(tmp_path / "missing_full.npz", n_frames=3) is None
+
+
+def test_export_attaches_readback_when_cache_exists(tmp_path):
+    lm, vids, cache, out = (tmp_path / d for d in ("lm", "vids", "cache", "out"))
+    for d in (lm, vids, cache):
+        d.mkdir()
+    _write_clip(lm, "2")
+    _write_clip(lm, "10")
+    _write_cache(cache, "2")
+
+    mod.export(lm, vids, out, cache_dir=cache)
+
+    index = json.loads((out / "clips" / "index.json").read_text())
+    assert [e["readback"] for e in index] == [True, False]
+    assert "readback" in json.loads((out / "clips" / "2.json").read_text())
+    assert "readback" not in json.loads((out / "clips" / "10.json").read_text())
+
+
+def test_export_without_cache_leaves_clip_json_unchanged(tmp_path):
+    lm, vids, out = tmp_path / "lm", tmp_path / "vids", tmp_path / "out"
+    lm.mkdir()
+    vids.mkdir()
+    _write_clip(lm, "2")
+
+    mod.export(lm, vids, out)
+
+    assert "readback" not in json.loads((out / "clips" / "2.json").read_text())
+    assert json.loads((out / "clips" / "index.json").read_text())[0]["readback"] is False

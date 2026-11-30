@@ -2,7 +2,7 @@
 
 Side-by-side viewer for ETRI-Activity3D sample clips: the original RGB video next to the MediaPipe
 landmarks extracted from it (or the dataset's Kinect depth/skeleton render), with an overlay toggle,
-a per-frame detection timeline, a person-following zoom and Hands23 hand and held-object boxes from `scripts/run_hands23.py`. Build the data with
+a per-frame detection timeline, a person-following zoom and Hands23 hand and held-object boxes from `scripts/run_hands23.py`, and the read-back landmarks and contact windows from the ETRI round-trip cache (`scripts/run_etri_round_trip.py`). Build the data with
 `python scripts/export_etri_viewer.py`, then serve with
 `python3 -m http.server 8790 --directory demo/etri_viewer`.
 

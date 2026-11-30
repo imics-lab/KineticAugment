@@ -5,7 +5,8 @@ Export ETRI-Activity3D sample clips for the side-by-side landmark viewer.
 For each `<n>_RGB_hands.npz` in the landmark folder, writes `<out>/clips/<n>.json` with the
 MediaPipe image landmarks per frame (pose 33, left and right hand 21 each, face 478; missing
 detections as null) and any Hands23 hand-object results from `scripts/run_hands23.py`, and
-copies the clip's RGB video and Kinect depth/skeleton render next to it.
+read-back landmarks and contact windows from the round-trip cache (`<cache>/<n>_full.npz`, see
+`scripts/run_etri_round_trip.py`), and copies the clip's RGB video and Kinect depth/skeleton render next to it.
 `<out>/clips/index.json` lists the exported clips. The viewer is `demo/etri_viewer/index.html`.
 
 Usage:
@@ -23,6 +24,7 @@ import numpy as np
 DEFAULT_LANDMARKS = Path("data/etri_activity3d/landmarks")
 DEFAULT_VIDEOS = Path("data/etri_activity3d/raw/sample/videos")
 DEFAULT_HANDS23 = Path("data/etri_activity3d/hands23")
+DEFAULT_CACHE = Path("data/etri_activity3d/cache")
 DEFAULT_OUT = Path("demo/etri_viewer")
 DECIMALS = 4
 
@@ -91,8 +93,52 @@ def load_hands23(hands23_json, n_frames):
     return {"meta": meta, "frames": frames[:n_frames]}
 
 
-def export(landmarks_dir, videos_dir, out_dir, hands23_dir=None):
+def _array(data, key):
+    """A cache array, or None when absent (the cache stores absent arrays as empty ones)."""
+    if key not in data.files or data[key].size == 0:
+        return None
+    return data[key]
+
+
+def load_readback(cache_npz, n_frames):
+    """
+    Read-back landmarks and contact windows from a `<n>_full.npz` cache, or None without one.
+
+    Returns {"frames": [...], "windows": [...]}; frames are placed at their source index (others
+    null). Each frame has "pose" (33 x [x, y] image coordinates), "obs" (0 not observed,
+    1 observed, 2 coarse) and "left"/"right" hands (21 x [x, y], null when not fitted).
+    """
+    if cache_npz is None or not Path(cache_npz).exists():
+        return None
+    with np.load(cache_npz) as data:
+        source = np.asarray(data["frames"]).astype(int)
+        pose = _array(data, "pose_image")
+        observed = _array(data, "pose_observed")
+        coarse = _array(data, "pose_coarse")
+        hands = _array(data, "hands_image")
+        valid = _array(data, "hand_valid")
+        windows = json.loads(str(data["contact_windows_json"]))
+    if pose is None:
+        return None
+    frames = [None] * n_frames
+    for row, t in enumerate(source):
+        if not 0 <= t < n_frames:
+            continue
+        obs = np.ones(33, dtype=int) if observed is None else observed[row].astype(int)
+        if coarse is not None:
+            obs = np.where(coarse[row], 2, obs)
+        frame = {"pose": _points(pose[row]), "obs": obs.tolist(), "left": None, "right": None}
+        if hands is not None:
+            for s, side in enumerate(("left", "right")):
+                if valid is None or valid[row, s]:
+                    frame[side] = _points(hands[row, s])
+        frames[t] = frame
+    return {"frames": frames, "windows": windows}
+
+
+def export(landmarks_dir, videos_dir, out_dir, hands23_dir=None, cache_dir=None):
     """Export every clip found in landmarks_dir; return the list of clip ids written."""
+    cache_dir = Path(cache_dir) if cache_dir is not None else None
     landmarks_dir, videos_dir, out_dir = Path(landmarks_dir), Path(videos_dir), Path(out_dir)
     hands23_dir = Path(hands23_dir) if hands23_dir is not None else None
     clips_dir = out_dir / "clips"
@@ -111,8 +157,13 @@ def export(landmarks_dir, videos_dir, out_dir, hands23_dir=None):
             h23 = load_hands23(hands23_dir / f"{cid}_RGB_hands23.json", clip["n_frames"])
             if h23 is not None:
                 clip["hands23"] = h23
+        if cache_dir is not None:
+            readback = load_readback(cache_dir / f"{cid}_full.npz", clip["n_frames"])
+            if readback is not None:
+                clip["readback"] = readback
         entry = {"id": cid, "n_frames": clip["n_frames"], "coverage": clip["coverage"]}
         entry["hands23"] = "hands23" in clip
+        entry["readback"] = "readback" in clip
         for kind in ("RGB", "DS"):
             src = videos_dir / f"{cid}_{kind}.mp4"
             if src.exists():
@@ -130,9 +181,10 @@ def main():
     ap.add_argument("--landmarks", type=Path, default=DEFAULT_LANDMARKS)
     ap.add_argument("--videos", type=Path, default=DEFAULT_VIDEOS)
     ap.add_argument("--hands23", type=Path, default=DEFAULT_HANDS23)
+    ap.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     args = ap.parse_args()
-    ids = export(args.landmarks, args.videos, args.out, args.hands23)
+    ids = export(args.landmarks, args.videos, args.out, args.hands23, args.cache)
     print(f"Exported {len(ids)} clips to {args.out / 'clips'}: {', '.join(ids)}")
 
 
