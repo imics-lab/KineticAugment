@@ -29,8 +29,12 @@ human closest to MediaPipe's skeleton -- not the signer's anatomy.
 Full mode (`fit_shape(..., body="full")`) roots the body at the pelvis, so the
 torso length (hip midpoint to shoulder midpoint) and the four leg bone lengths
 also reach the landmarks. They are added as squared length errors
-(`TORSO_AND_LEG_PROPORTIONS`, `TORSO_AND_LEG_WEIGHT`) beside the arm quadratic,
-under the same plausibility bound. Arms mode is unchanged.
+(`TORSO_AND_LEG_PROPORTIONS`, `TORSO_AND_LEG_WEIGHT`) beside the arm quadratic.
+The plausibility quantile is the same, but the chi-square degrees of freedom rise with the extra
+observed lengths (5 to up to 10), so the radius on |betas| is looser (about 3.33 to 4.28, some 29%).
+Full mode therefore accepts bodies that arms mode would reject. The torso-length target is the
+straight hip-centre to shoulder-midpoint distance averaged over all observed frames, bent and
+kneeling ones included, which biases it short. Arms mode is unchanged.
 """
 
 from dataclasses import dataclass
@@ -164,7 +168,7 @@ class LengthTerms:
     q: np.ndarray
 
     def error(self, lengths: np.ndarray) -> float:
-        return float(np.sum(self.n * lengths ** 2 - 2.0 * self.s * lengths + self.q))
+        return float(np.sum(self.n * lengths**2 - 2.0 * self.s * lengths + self.q))
 
     def gradient(self, lengths: np.ndarray) -> np.ndarray:
         """d error / d lengths."""
@@ -186,19 +190,25 @@ def torso_and_leg_terms(landmarks: np.ndarray, validity: np.ndarray) -> LengthTe
         if not seen.any():
             continue
         weights = np.array([mp_weights[r] for r in rows])
-        lengths = np.linalg.norm(
-            np.einsum("r,trc->tc", weights, landmarks[seen][:, rows]), axis=1
-        )
-        n[k], s[k], q[k] = len(lengths), lengths.sum(), (lengths ** 2).sum()
+        lengths = np.linalg.norm(np.einsum("r,trc->tc", weights, landmarks[seen][:, rows]), axis=1)
+        n[k], s[k], q[k] = len(lengths), lengths.sum(), (lengths**2).sum()
     return LengthTerms(n=n, s=s, q=q)
 
 
 def _weighted_offsets(skeleton, weights_list):
     """Template offsets (P, 3) and shape bases (P, 3, B) of weighted joint sums."""
-    offsets = np.array([sum(w * skeleton.joint_template[j] for j, w in weights.items())
-                        for weights in weights_list])
-    bases = np.array([sum(w * skeleton.joint_shapedirs[j] for j, w in weights.items())
-                      for weights in weights_list])
+    offsets = np.array(
+        [
+            sum(w * skeleton.joint_template[j] for j, w in weights.items())
+            for weights in weights_list
+        ]
+    )
+    bases = np.array(
+        [
+            sum(w * skeleton.joint_shapedirs[j] for j, w in weights.items())
+            for weights in weights_list
+        ]
+    )
     return offsets, bases
 
 
@@ -255,6 +265,8 @@ def _fit_full_shape(landmarks, validity, skeleton, plausibility, quadratic, obse
     """`fit_shape(..., body="full")`: the arm quadratic plus the torso and leg length terms."""
     terms = torso_and_leg_terms(landmarks, validity)
     extra = terms.n > 0
+    # Each extra observed length adds a chi-square degree of freedom, so the plausibility radius
+    # is looser here than in arms mode (about 3.33 to 4.28 with all five).
     observable += int(np.count_nonzero(extra))
     num_betas = skeleton.num_betas
     if observable == 0:
@@ -268,10 +280,12 @@ def _fit_full_shape(landmarks, validity, skeleton, plausibility, quadratic, obse
     def error_and_gradient(lengths):
         arm, rest = lengths[:arms], lengths[arms:]
         value = quadratic.error(arm) + TORSO_AND_LEG_WEIGHT * terms.error(rest)
-        grad = np.concatenate([
-            2.0 * (quadratic.H @ arm - quadratic.b),
-            TORSO_AND_LEG_WEIGHT * terms.gradient(rest),
-        ])
+        grad = np.concatenate(
+            [
+                2.0 * (quadratic.H @ arm - quadratic.b),
+                TORSO_AND_LEG_WEIGHT * terms.gradient(rest),
+            ]
+        )
         return value, grad
 
     template = np.linalg.norm(offsets, axis=1)
@@ -282,8 +296,10 @@ def _fit_full_shape(landmarks, validity, skeleton, plausibility, quadratic, obse
         lengths = np.linalg.norm(bones, axis=1)
         jacobian = np.einsum("pc,pck->pk", bones / lengths[:, None], bases)
         value, grad = error_and_gradient(lengths)
-        return (value / scale + _TIE_BREAK * betas @ betas,
-                jacobian.T @ grad / scale + 2.0 * _TIE_BREAK * betas)
+        return (
+            value / scale + _TIE_BREAK * betas @ betas,
+            jacobian.T @ grad / scale + 2.0 * _TIE_BREAK * betas,
+        )
 
     return _minimise_in_plausible_region(objective, observable, num_betas, plausibility)
 
@@ -291,7 +307,8 @@ def _fit_full_shape(landmarks, validity, skeleton, plausibility, quadratic, obse
 def _minimise_in_plausible_region(objective, observable, num_betas, plausibility):
     """Minimise `objective` over betas within the chi-square plausibility ball."""
     # The fitted betas span at most as many directions as there are observed
-    # proportions, so that is the chi-square's number of degrees of freedom.
+    # proportions, so that is the chi-square's number of degrees of freedom. Full mode observes
+    # more lengths than arms mode, so its radius is larger at the same quantile.
     radius = np.sqrt(chi2.ppf(plausibility, df=min(observable, num_betas)))
     constraints = [] if not np.isfinite(radius) else [{
         "type": "ineq",

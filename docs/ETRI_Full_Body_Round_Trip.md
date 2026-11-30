@@ -61,7 +61,12 @@ carried the shoulder-midpoint error (arm error ~= shoulder-midpoint error, 49-11
 1. Full-mode shape (`fit_shape(..., body="full")`): also fits torso length and the four leg bone
    lengths, on frames where those landmarks are visible. The torso gap falls to 19/4/19/10 mm. The
    plausibility bound stops the rest (|betas| reaches the bound on clips 1, 24, 29), and the shared
-   shape moves the arm lengths a little away from the arms-only optimum.
+   shape moves the arm lengths a little away from the arms-only optimum. The bound is the same
+   0.95 quantile, but full mode's chi-square degrees of freedom rise with the extra observed
+   lengths (5 to up to 10), so the radius on |betas| is looser (about 3.33 to 4.28, some 29%): full
+   mode accepts bodies that arms mode would reject. The torso-length target is the straight
+   hip-centre to shoulder-midpoint distance averaged over all observed frames, bent and kneeling
+   ones included, which biases it short (a torso target from upright frames only would address it).
 2. Translation by least squares over both shoulders and the hip centre, instead of the hip centre
    alone. The arms gain; the legs pay (world error up 12-22 mm on clips 1, 10, 24; down on 29 thanks
    to the shape fit). Image error is barely affected, because the per-frame camera absorbs
