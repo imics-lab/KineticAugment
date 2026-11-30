@@ -17,8 +17,8 @@ pelvis instead:
      rows are flagged `BodyFit.coarse`, never `placed`.
 
 Without both hips the pelvis frame is undefined, so the fit falls back to arms mode (still with the
-coarse head) and says so (`BodyFit.fallback`). Heels are not fitted -- no bone runs to them -- so they are never
-marked placed.
+coarse head) and says so (`BodyFit.fallback`). Heels are not fitted -- no bone runs to them -- so
+they are never marked placed.
 """
 
 from typing import List, Optional

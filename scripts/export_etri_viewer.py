@@ -6,7 +6,8 @@ For each `<n>_RGB_hands.npz` in the landmark folder, writes `<out>/clips/<n>.jso
 MediaPipe image landmarks per frame (pose 33, left and right hand 21 each, face 478; missing
 detections as null) and any Hands23 hand-object results from `scripts/run_hands23.py`, and
 read-back landmarks and contact windows from the round-trip cache (`<cache>/<n>_full.npz`, see
-`scripts/run_etri_round_trip.py`), and copies the clip's RGB video and Kinect depth/skeleton render next to it.
+`scripts/run_etri_round_trip.py`), and copies the clip's RGB video and Kinect depth/skeleton render
+next to it.
 `<out>/clips/index.json` lists the exported clips. The viewer is `demo/etri_viewer/index.html`.
 
 Usage:

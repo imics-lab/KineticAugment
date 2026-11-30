@@ -118,7 +118,8 @@ def test_full_mode_on_sign_clip_falls_back_and_keeps_arms():
     arms = run_clip(hands, face, models, frames=span)
     full = run_clip(hands, face, models, frames=span, body_mode="full")
     assert full.body_mode == "full" and arms.body_mode == "arms" and arms.pose_placed is None
-    # The hips are unreliable on every frame, so every frame falls back to the arms-mode fit and no frame is pelvis-rooted.
+    # The hips are unreliable on every frame, so every frame falls back to the arms-mode fit and no
+    # frame is pelvis-rooted.
     assert not full.pelvis_rooted.any()
     ok = full.body_ok
     assert ok.any() and np.array_equal(ok, arms.body_ok)

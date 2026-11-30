@@ -212,9 +212,9 @@ def run_clip(
 
     `body_mode="full"` fits the body from the pelvis (`fit_body(..., body="full")`), falling back
     to the arms-mode fit on frames with an unreliable hip, on a body shape fitted to the torso and
-    leg lengths as well as the arms (`fit_shape(..., body="full")`). It also keeps hands valid without a
-    reliable face: the head requirement of `geometry_valid` is dropped, and a frame with no face
-    keeps the body fit's coarse neck and head instead of zeroing them. `pose_placed`,
+    leg lengths as well as the arms (`fit_shape(..., body="full")`). It also keeps hands valid
+    without a reliable face: the head requirement of `geometry_valid` is dropped, and a frame
+    with no face keeps the body fit's coarse neck and head instead of zeroing them. `pose_placed`,
     `pose_coarse` and `pelvis_rooted` are filled in this mode only.
 
     Raises:
