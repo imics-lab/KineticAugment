@@ -26,6 +26,7 @@ if TYPE_CHECKING:  # pragma: no cover - heavy imports for annotations only
     from ..body_model.face_pipeline import ClipFaceResult
     from ..body_model.hand_observations import HandClip
     from ..body_model.skeleton import SMPLXSkeleton
+    from .contact import ContactTrack
 
 
 @dataclass(frozen=True, eq=False)
@@ -79,6 +80,12 @@ class ClipData:
     `times_s[0] + t / fps`, so a slower (factor > 1) clip lasts longer. Frame dropping with
     `fill="none"` keeps the surviving frames' timestamps, so `diff(times_s)` shows the gaps the
     drop opened; `hold` and `interpolate` restore the original timestamps.
+
+    Full-body mode (`body_mode == "full"`, from `run_clip(body_mode="full")`) adds per-row pose
+    masks: `pose_observed` is `ClipFaceResult.pose_placed` under one name end to end (true where
+    the body fit placed that MediaPipe row from input), `pose_coarse` its coarse head rows 0-10.
+    Whether a frame was pelvis-rooted is `pose_observed[:, 23] & pose_observed[:, 24]`.
+    `contact` is the clip's Hands23 contact track (any mode). In arms mode the masks are None.
     """
 
     clip_id: str
@@ -96,6 +103,10 @@ class ClipData:
     fps: float
     camera: Optional[WeakCamera]
     scene: SceneTransform
+    body_mode: str = "arms"
+    pose_observed: Optional[np.ndarray] = None  # (T, 33) bool, full mode only
+    pose_coarse: Optional[np.ndarray] = None  # (T, 33) bool, full mode only
+    contact: Optional["ContactTrack"] = None
 
     @property
     def frames(self) -> int:
@@ -123,9 +134,17 @@ def clip_from_result(
     hands: "HandClip",
     face: "FaceClip",
     skeleton: "SMPLXSkeleton",
+    contact: Optional["ContactTrack"] = None,
 ) -> ClipData:
-    """A `ClipData` from one `run_clip` result, with no camera and the identity scene."""
+    """
+    A `ClipData` from one `run_clip` result, with no camera and the identity scene.
+
+    A full-mode result (`result.body_mode == "full"`) also gives `body_mode`, `pose_observed`
+    (from `result.pose_placed`) and `pose_coarse`. `contact` (one row per result frame) rides
+    along unchanged.
+    """
     frames = np.asarray(result.frames)
+    full = getattr(result, "body_mode", "arms") == "full"
     return ClipData(
         clip_id=str(clip_id),
         rotations=np.array(result.rotations, dtype=np.float64),
@@ -143,6 +162,10 @@ def clip_from_result(
         fps=float(hands.fps),
         camera=None,
         scene=SceneTransform(),
+        body_mode="full" if full else "arms",
+        pose_observed=np.array(result.pose_placed, dtype=bool) if full else None,
+        pose_coarse=np.array(result.pose_coarse, dtype=bool) if full else None,
+        contact=contact,
     )
 
 
@@ -194,7 +217,8 @@ def resample_clip(clip: ClipData, times: np.ndarray) -> ClipData:
     Rotations by `slerp_resample`; translation, blendshapes (as whole vectors) and face points
     by `tier1.resample_points`; the boolean masks from the nearest frame; `times_s` by linear
     interpolation on the source clock (so fractional times recover the original timestamps, as
-    frame drop's `fill="interpolate"` needs); the camera by `WeakCamera.resampled`. A caller that
+    frame drop's `fill="interpolate"` needs); the camera by `WeakCamera.resampled`; the full-mode
+    pose masks and the contact track from the nearest frame (`ContactTrack.take`). A caller that
     changes the playback duration (`TimeWarp`) sets the new clock itself.
 
     Raises:
@@ -216,11 +240,21 @@ def resample_clip(clip: ClipData, times: np.ndarray) -> ClipData:
         hand_valid=clip.hand_valid[nearest].copy(),
         times_s=np.interp(times, source, clip.times_s),
         camera=None if clip.camera is None else clip.camera.resampled(times),
+        pose_observed=_rows(clip.pose_observed, nearest),
+        pose_coarse=_rows(clip.pose_coarse, nearest),
+        contact=None if clip.contact is None else clip.contact.take(nearest),
     )
 
 
+def _rows(mask: Optional[np.ndarray], index: np.ndarray) -> Optional[np.ndarray]:
+    return None if mask is None else np.asarray(mask)[index].copy()
+
+
 def select_frames(clip: ClipData, keep: np.ndarray) -> ClipData:
-    """The clip's frames picked by a (T,) boolean mask or an integer index array."""
+    """
+    The clip's frames picked by a (T,) boolean mask or an integer index array (every per-frame
+    field, the full-mode pose masks and the contact track included).
+    """
     keep = np.asarray(keep)
     index = np.flatnonzero(keep) if keep.dtype == bool else keep.astype(int)
     camera = clip.camera
@@ -236,4 +270,7 @@ def select_frames(clip: ClipData, keep: np.ndarray) -> ClipData:
         hand_valid=clip.hand_valid[index],
         times_s=clip.times_s[index],
         camera=camera,
+        pose_observed=_rows(clip.pose_observed, index),
+        pose_coarse=_rows(clip.pose_coarse, index),
+        contact=None if clip.contact is None else clip.contact.take(index),
     )

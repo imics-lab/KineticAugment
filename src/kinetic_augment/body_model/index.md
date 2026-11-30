@@ -6,6 +6,7 @@ V1 to V1.3 MediaPipe <-> SMPL-X stack. (The old image-space converters moved to 
 |---|---|
 | `__init__.py` | Exports the V1 API; lazy getters for `SMPLXWrapper` and the legacy converters |
 | `converter.py` | V1 body converter: `fit_body` / `reconstruct_body` between world landmarks and SMPL-X parameters (arms mode; full mode via `full_body.py`) |
+| `pose_readback.py` | Full-mode readback of all 33 MediaPipe pose rows from posed SMPL-X joints and named vertices (`read_pose`, `POSE_JOINT_ROWS`, `POSE_VERTEX_ROWS`) |
 | `full_body.py` | Opt-in whole-body fit (`fit_body(..., body="full")`): pelvis root, spine split over joints 3/6/9, leg and foot swing IK |
 | `skeleton.py` | Rest-pose joints, parent trees, and SMPL-X's linear shape space for fitting |
 | `shape.py` | Fits one plausible SMPL-X body shape (betas) per clip by minimising the round-trip error |
