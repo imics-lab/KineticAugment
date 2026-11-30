@@ -23,7 +23,7 @@ run on real model output instead of the stand-in.
 | Missing hands | Masked out of the loss; a separate head predicts hand presence (binary cross-entropy, threshold 0.5) | 60% of hand-frames are undetected; the model must decide when a hand appears |
 | Context | Last k = 8 frames: body relative to the last frame's body, hands, hand-present flags; small Gaussian noise added to the context in training | Noise in the context trains the model to recover from its own drift during rollout |
 | Conditioning | Gloss embedding (39 + 1 null), dropped to null 10% of the time (classifier-free guidance possible) | Lets one model generate any gloss, and allows unconditional sampling |
-| Model | MLP denoiser: input projection, 4 residual blocks of width 512 with timestep and gloss embeddings, about 2.5M parameters | 9.5k training windows are too few for a transformer to beat an MLP; it trains in minutes |
+| Model | MLP denoiser: input projection, 4 residual blocks of width 512 with timestep, gloss and context embeddings (FiLM), 6.2M parameters | 9.5k training windows are too few for a transformer to beat an MLP; it trains in minutes |
 | Diffusion | DDPM, cosine schedule, 50 steps, predicts the clean target (x0) | x0 prediction makes guidance in fixer C straightforward; 50 steps cost milliseconds per frame |
 | fps | Native (24, 25 or 30); not resampled | The spread is small; the loop already uses each clip's own fps |
 | Training | AdamW, lr 1e-3 with cosine decay, batch 256, up to 30k steps, best checkpoint by validation loss, seed 0, Apple GPU (MPS) | Fits the Mac; minutes of wall time |
