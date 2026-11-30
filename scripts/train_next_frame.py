@@ -3,8 +3,9 @@
 Train the next-frame pose diffusion model (Phase 2, step 1).
 
 Training clips: WLASL `train` split, minus every clip of the held-out signers in the limits file.
-Validation: WLASL `val` clips of signers not held out. Writes `next_frame.pt` (best validation
-loss) and `train_log.json` (loss curves, split, wall time) to --out.
+Validation: WLASL `val` clips of signers not held out. Writes `next_frame.pt` (denoiser at its
+best validation MSE, presence head at its best validation BCE) and `train_log.json` (loss curves,
+split, wall time) to --out. Defaults are the best of a small sweep (see the design doc).
 
 Design: docs/superpowers/specs/2026-11-29-next-frame-diffusion-model-design.md
 
@@ -51,15 +52,18 @@ def main(argv=None) -> None:
     ap.add_argument("--limits", type=Path, default=Path("configs/generation_limits.yaml"))
     ap.add_argument("--out", type=Path, default=Path("data/generation_cache/model"))
     ap.add_argument("--k", type=int, default=8)
-    ap.add_argument("--width", type=int, default=512)
+    ap.add_argument("--width", type=int, default=256)
     ap.add_argument("--blocks", type=int, default=4)
     ap.add_argument("--diffusion-steps", type=int, default=50)
-    ap.add_argument("--steps", type=int, default=30000)
+    ap.add_argument("--steps", type=int, default=8000)
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--lr", type=float, default=1e-3)
-    ap.add_argument("--weight-decay", type=float, default=1e-4)
+    ap.add_argument("--weight-decay", type=float, default=1e-2)
     ap.add_argument("--p-uncond", type=float, default=0.1)
-    ap.add_argument("--ctx-noise", type=float, default=0.05, help="std, normalised units")
+    ap.add_argument("--ctx-noise", type=float, default=0.1, help="std, normalised units")
+    ap.add_argument("--dropout", type=float, default=0.2)
+    ap.add_argument("--max-yaw", type=float, default=15.0, help="degrees, augmentation")
+    ap.add_argument("--scale", type=float, nargs=2, default=(0.9, 1.1), help="augmentation")
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default=None, help="default: mps if available, else cpu")
@@ -74,6 +78,7 @@ def main(argv=None) -> None:
         NextFrameDenoiser,
         Normaliser,
         Schedule,
+        augment_raw,
         build_windows,
         diffusion_loss,
     )
@@ -114,13 +119,25 @@ def main(argv=None) -> None:
         }
 
     T, V = tensors(tr), tensors(va)
+    # raw copies for augmentation, which acts on landmark coordinates before normalisation
+    T["ctx_raw"] = torch.tensor(
+        np.where(tr["ctx_mask"], tr["ctx"], 0).astype(np.float32), device=device
+    )
+    T["target_raw"] = torch.tensor(
+        np.where(tr["target_mask"], tr["target"], 0).astype(np.float32), device=device
+    )
+    norm_t = {
+        n: (torch.tensor(o.mean, device=device), torch.tensor(o.std, device=device))
+        for n, o in (("ctx", ctx_norm), ("target", tgt_norm))
+    }
     n_train = T["ctx"].shape[0]
     print(
         f"train {len(roles['train'])} clips / {n_train} windows, "
         f"val {len(roles['val'])} clips / {V['ctx'].shape[0]} windows, device {device}"
     )
 
-    model = NextFrameDenoiser(args.k, len(glosses), args.width, args.blocks).to(device)
+    model = NextFrameDenoiser(args.k, len(glosses), args.width, args.blocks, args.dropout)
+    model.to(device)
     sched = Schedule(args.diffusion_steps)
     n_params = sum(p.numel() for p in model.parameters())
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
@@ -143,7 +160,27 @@ def main(argv=None) -> None:
 
     args.out.mkdir(parents=True, exist_ok=True)
     bundle = ModelBundle(model, sched, ctx_norm, tgt_norm, glosses, args.k)
+    # The denoiser and the presence head are snapshotted separately: the denoiser at its best
+    # validation pose MSE, the presence head at its best validation BCE.
     curve, best, best_step = [], float("inf"), -1
+    best_bce, best_bce_step = float("inf"), -1
+    snap = {"den": None, "pres": None}
+
+    def is_pres(name):
+        return name.startswith("presence.")
+
+    def take(pres):
+        return {n: v.detach().clone() for n, v in model.state_dict().items() if is_pres(n) == pres}
+
+    def save_combined(row):
+        live = model.state_dict()
+        model.load_state_dict({**snap["den"], **snap["pres"]})
+        bundle.save(
+            args.out / "next_frame.pt",
+            extra={"denoiser_step": best_step, "presence_step": best_bce_step, "val": row},
+        )
+        model.load_state_dict(live)
+
     run_m = run_b = 0.0
     t0 = time.time()
     gen = torch.Generator(device="cpu").manual_seed(args.seed)
@@ -151,6 +188,18 @@ def main(argv=None) -> None:
     for step in range(1, args.steps + 1):
         idx = torch.randint(0, n_train, (args.batch,), generator=gen).to(device)
         batch = {k: v[idx] for k, v in T.items()}
+        if args.max_yaw > 0 or tuple(args.scale) != (1.0, 1.0):
+            c, t = augment_raw(
+                batch.pop("ctx_raw"),
+                batch.pop("target_raw"),
+                args.k,
+                np.radians(args.max_yaw),
+                tuple(args.scale),
+                gen,
+            )
+            for name, x in (("ctx", c), ("target", t)):
+                mean, std = norm_t[name]
+                batch[name] = ((x - mean) / std) * batch[f"{name}_mask"]
         noise = torch.randn_like(batch["ctx"]) * args.ctx_noise * noise_dims
         batch["ctx"] = batch["ctx"] + noise * batch["ctx_mask"]
         mse, bce = diffusion_loss(model, sched, batch, args.p_uncond)
@@ -174,13 +223,17 @@ def main(argv=None) -> None:
             }
             curve.append(row)
             run_m = run_b = 0.0
-            if vm + vb < best:
-                best, best_step = vm + vb, step
-                bundle.save(args.out / "next_frame.pt", extra={"step": step, "val": row})
+            mark = ""
+            if vm < best:
+                best, best_step, snap["den"], mark = vm, step, take(False), mark + "  *mse"
+            if vb < best_bce:
+                best_bce, best_bce_step, snap["pres"] = vb, step, take(True)
+                mark += "  *bce"
+            if mark:
+                save_combined(row)
             print(
                 f"step {step:6d}  train {row['train_mse']:.4f}/{row['train_bce']:.4f}  "
-                f"val {vm:.4f}/{vb:.4f}  {row['seconds']:.0f}s"
-                + ("  *" if best_step == step else "")
+                f"val {vm:.4f}/{vb:.4f}  {row['seconds']:.0f}s" + mark
             )
 
     log = {
@@ -192,12 +245,17 @@ def main(argv=None) -> None:
         "windows": {"train": n_train, "val": int(V["ctx"].shape[0])},
         "glosses": glosses,
         "best_step": best_step,
-        "best_val": best,
+        "best_val_mse": best,
+        "best_bce_step": best_bce_step,
+        "best_val_bce": best_bce,
         "wall_seconds": time.time() - t0,
         "curve": curve,
     }
     (args.out / "train_log.json").write_text(json.dumps(log, indent=1))
-    print(f"best val {best:.4f} at step {best_step}; {log['wall_seconds']:.0f}s; {n_params} params")
+    print(
+        f"best val mse {best:.4f} at step {best_step}, bce {best_bce:.4f} at step "
+        f"{best_bce_step}; {log['wall_seconds']:.0f}s; {n_params} params"
+    )
 
 
 if __name__ == "__main__":

@@ -130,3 +130,20 @@ def test_generator_guidance_and_short_history():
     assert np.isfinite(gen.propose(_clip(n=5), 5).frame.body).all()
     with pytest.raises(ValueError):
         gen.propose(_clip(n=2), 2)
+
+
+def test_augment_raw_rotates_about_vertical_and_scales():
+    from kinetic_augment.generation.diffusion import augment_raw
+
+    k = 4
+    w = build_windows([_clip()], [0], k)
+    ctx, tgt = torch.tensor(w["ctx"][:3]), torch.tensor(w["target"][:3])
+    g = torch.Generator().manual_seed(0)
+    c2, t2 = augment_raw(ctx, tgt, k, max_yaw=0.5, scale_range=(1.2, 1.2), generator=g)
+    # flags untouched; vertical (y) coordinates only scaled; xz norms scaled
+    torch.testing.assert_close(c2[:, -2 * k :], ctx[:, -2 * k :])
+    a, b = ctx[:, : -2 * k].reshape(3, -1, 3), c2[:, : -2 * k].reshape(3, -1, 3)
+    torch.testing.assert_close(b[..., 1], 1.2 * a[..., 1])
+    torch.testing.assert_close(b[..., [0, 2]].norm(dim=-1), 1.2 * a[..., [0, 2]].norm(dim=-1))
+    assert not torch.allclose(b, 1.2 * a)
+    torch.testing.assert_close(t2.reshape(3, -1, 3)[..., 1], 1.2 * tgt.reshape(3, -1, 3)[..., 1])

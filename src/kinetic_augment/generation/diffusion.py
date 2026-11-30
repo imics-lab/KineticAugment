@@ -126,8 +126,9 @@ def timestep_embedding(t: torch.Tensor, dim: int) -> torch.Tensor:
 
 
 class _Block(nn.Module):
-    def __init__(self, width: int):
+    def __init__(self, width: int, dropout: float = 0.0):
         super().__init__()
+        self.drop = nn.Dropout(dropout)
         self.norm = nn.LayerNorm(width)
         self.fc1 = nn.Linear(width, width)
         self.film = nn.Linear(width, 2 * width)
@@ -138,7 +139,7 @@ class _Block(nn.Module):
         scale, shift = self.film(emb).chunk(2, dim=-1)
         y = self.act(self.fc1(self.norm(h)))
         y = y * (1 + scale) + shift
-        return h + self.fc2(self.act(y))
+        return h + self.fc2(self.drop(self.act(y)))
 
 
 class NextFrameDenoiser(nn.Module):
@@ -147,25 +148,31 @@ class NextFrameDenoiser(nn.Module):
     Gloss index `n_glosses` is the null (unconditional) token.
     """
 
-    def __init__(self, k: int, n_glosses: int, width: int = 512, n_blocks: int = 4):
+    def __init__(
+        self, k: int, n_glosses: int, width: int = 512, n_blocks: int = 4, dropout: float = 0.0
+    ):
         super().__init__()
-        self.k, self.n_glosses, self.width = k, n_glosses, width
+        self.k, self.n_glosses, self.width, self.dropout = k, n_glosses, width, dropout
         self.ctx_enc = nn.Sequential(
             nn.Linear(ctx_dim(k), width), nn.SiLU(), nn.Linear(width, width)
         )
         self.gloss_emb = nn.Embedding(n_glosses + 1, width)
         self.time_mlp = nn.Sequential(nn.Linear(128, width), nn.SiLU(), nn.Linear(width, width))
         self.inp = nn.Linear(TARGET_DIM, width)
-        self.blocks = nn.ModuleList([_Block(width) for _ in range(n_blocks)])
+        self.blocks = nn.ModuleList([_Block(width, dropout) for _ in range(n_blocks)])
         self.out_norm = nn.LayerNorm(width)
         self.out = nn.Linear(width, TARGET_DIM)
-        self.presence = nn.Sequential(nn.Linear(width, width), nn.SiLU(), nn.Linear(width, 2))
+        # Separate from the denoiser and blind to the gloss: it overfits much faster than the
+        # denoiser, so training snapshots it on its own validation loss.
+        self.presence = nn.Sequential(
+            nn.Linear(ctx_dim(k), 128), nn.SiLU(), nn.Dropout(dropout), nn.Linear(128, 2)
+        )
 
     def cond(self, ctx: torch.Tensor, gloss: torch.Tensor) -> torch.Tensor:
         return self.ctx_enc(ctx) + self.gloss_emb(gloss)
 
-    def presence_logits(self, cond: torch.Tensor) -> torch.Tensor:
-        return self.presence(cond)
+    def presence_logits(self, ctx: torch.Tensor) -> torch.Tensor:
+        return self.presence(ctx)
 
     def forward(self, x_t: torch.Tensor, step: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
         emb = cond + self.time_mlp(timestep_embedding(step, 128))
@@ -232,7 +239,7 @@ def sample(
             x = mean + math.sqrt(sched.post_var[i]) * noise
         else:
             x = mean
-    return x, model.presence_logits(cond)
+    return x, model.presence_logits(ctx)
 
 
 def diffusion_loss(
@@ -252,9 +259,38 @@ def diffusion_loss(
     pred = model(x_t, step, cond)
     mse = (((pred - x0) ** 2) * m).sum() / m.sum().clamp(min=1)
     bce = nn.functional.binary_cross_entropy_with_logits(
-        model.presence_logits(cond), batch["present"].float()
+        model.presence_logits(batch["ctx"]), batch["present"].float()
     )
     return mse, bce
+
+
+def augment_raw(
+    ctx: torch.Tensor,
+    target: torch.Tensor,
+    k: int,
+    max_yaw: float,
+    scale_range: Tuple[float, float],
+    generator: Optional[torch.Generator] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Rotate every 3-vector about the vertical (y) axis and scale it, one draw per sample.
+
+    Every context and target coordinate is linear in the landmarks (absolute body, body
+    differences, hand-local hands; absent hands are zeros), so the same rotation applies to all
+    of them. The 2k presence flags at the end of the context are left alone.
+    """
+    n = ctx.shape[0]
+    dev = ctx.device
+    yaw = (torch.rand(n, generator=generator) * 2 - 1) * max_yaw
+    scale = torch.empty(n).uniform_(*scale_range, generator=generator)
+    c, s_ = torch.cos(yaw), torch.sin(yaw)
+    rot = torch.zeros(n, 3, 3)
+    rot[:, 0, 0], rot[:, 0, 2], rot[:, 1, 1], rot[:, 2, 0], rot[:, 2, 2] = c, s_, 1, -s_, c
+    rot = (rot * scale[:, None, None]).to(dev)
+    n_flags = 2 * k
+    xyz = ctx[:, :-n_flags].reshape(n, -1, 3)
+    ctx = torch.cat([torch.einsum("nij,npj->npi", rot, xyz).reshape(n, -1), ctx[:, -n_flags:]], 1)
+    target = torch.einsum("nij,npj->npi", rot, target.reshape(n, -1, 3)).reshape(n, -1)
+    return ctx, target
 
 
 # ---------------------------------------------------------------- bundle and generator
@@ -275,6 +311,7 @@ class ModelBundle:
                 "state_dict": self.model.state_dict(),
                 "width": self.model.width,
                 "n_blocks": len(self.model.blocks),
+                "dropout": self.model.dropout,
                 "steps": self.sched.steps,
                 "ctx_norm": (self.ctx_norm.mean, self.ctx_norm.std),
                 "tgt_norm": (self.tgt_norm.mean, self.tgt_norm.std),
@@ -288,7 +325,9 @@ class ModelBundle:
     @classmethod
     def load(cls, path, device: str = "cpu") -> "ModelBundle":
         d = torch.load(path, map_location=device, weights_only=False)
-        model = NextFrameDenoiser(d["k"], len(d["glosses"]), d["width"], d["n_blocks"])
+        model = NextFrameDenoiser(
+            d["k"], len(d["glosses"]), d["width"], d["n_blocks"], d.get("dropout", 0.0)
+        )
         model.load_state_dict(d["state_dict"])
         model.to(device).eval()
         return cls(

@@ -40,8 +40,18 @@ def bone_cv(frames) -> float:
     cvs = []
     for a, b in UPPER_ARM + FOREARM:
         L = np.linalg.norm(body[:, a] - body[:, b], axis=-1)
-        cvs.append(L.std() / L.mean())
-    return float(np.mean(cvs))
+        cvs.append(np.nanstd(L) / np.nanmean(L))
+    return float(np.nanmean(cvs))
+
+
+def arm_growth(frames) -> float:
+    """Mean upper-arm length over the last 5 frames divided by the first frame's (1.0 = steady)."""
+    body = np.stack([f.body for f in frames])
+    out = []
+    for a, b in UPPER_ARM:
+        L = np.linalg.norm(body[:, a] - body[:, b], axis=-1)
+        out.append(np.nanmean(L[-5:]) / L[0])
+    return float(np.nanmean(out))
 
 
 def check_clip(frames, fitter, limits, dt, k):
@@ -124,6 +134,7 @@ def main(argv=None) -> None:
                 "kinds": dict(kinds),
                 "jitter": motion_jitter(fr[k:], fps),
                 "bone_cv": bone_cv(fr[k:]),
+                "arm_growth": arm_growth(fr[k - 1 :]),
                 "hand_present": float(np.mean([f.hand_valid for f in fr[k:]])),
             }
         row = {
@@ -151,8 +162,9 @@ def main(argv=None) -> None:
             "rate": f / c if c else None,
             "kinds": dict(kinds),
             "jitter_mean": float(np.nanmean([r[name]["jitter"] for r in per_clip])),
-            "bone_cv_mean": float(np.mean([r[name]["bone_cv"] for r in per_clip])),
-            "hand_present_mean": float(np.mean([r[name]["hand_present"] for r in per_clip])),
+            "bone_cv_mean": float(np.nanmean([r[name]["bone_cv"] for r in per_clip])),
+            "arm_growth_mean": float(np.nanmean([r[name]["arm_growth"] for r in per_clip])),
+            "hand_present_mean": float(np.nanmean([r[name]["hand_present"] for r in per_clip])),
         }
 
     report = {
