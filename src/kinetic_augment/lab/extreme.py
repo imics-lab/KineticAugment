@@ -23,13 +23,11 @@ from typing import Any, Callable, Dict, Optional
 import numpy as np
 
 from ..augmentations.body import _MIRROR
-from ..augmentations.face import BLENDSHAPE_GROUPS
 from ..augmentations.profile import Profile, tier1_ranges
 from ..augmentations.ranges import parse_range
 from ..augmentations.tier1 import Tier1Ranges
 from ..augmentations.timing import FrameDrop
 from .runs import RUNS
-from ..evaluation.datasets.face_features import MEDIAPIPE_BLENDSHAPE_NAMES
 
 _DEFAULT_FPS = 30.0
 _UNIFORMS_SEED = 0
@@ -102,18 +100,19 @@ def _finger_noise(draw, ranges, tier1, edge, **_):
     }
 
 
-def _face(draw, ranges, tier1, edge, clip=None, **_):
+def _face(draw, ranges, tier1, edge, **_):
     s = _sign(edge)
-    names = tuple(clip.blendshape_names) if clip is not None else MEDIAPIPE_BLENDSHAPE_NAMES
-    offsets = list(draw["offsets"])
-    for group, member in BLENDSHAPE_GROUPS.items():
-        g = ranges[group]
-        if not bool(g["enabled"]):
-            continue
-        for i, name in enumerate(names[1:]):
-            if member(name) and i < len(offsets):
-                offsets[i] = s * float(g["truncate"])
-    return {**draw, "offsets": offsets, "noise": None}
+    out = copy.deepcopy(draw)
+    for group, key in (("brows", "brows_mm"), ("eyes", "eyes_mm"), ("cheeks_nose", "cheeks_mm")):
+        if bool(ranges[group]["enabled"]):
+            out[key] = {side: s * float(ranges[group]["truncate_mm"]) for side in out[key]}
+    if bool(ranges["gaze"]["enabled"]):
+        limit = float(ranges["gaze"]["truncate_deg"])
+        out["gaze_deg"] = {"yaw": s * limit, "pitch": s * limit}
+    if bool(ranges["mouth_jaw"]["enabled"]):
+        out["mouth_scale"] = float(_bound(parse_range(ranges["mouth_jaw"]["scale"]), edge))
+    out["noise_mm"] = None
+    return out
 
 
 def _view(draw, ranges, tier1, edge, **_):

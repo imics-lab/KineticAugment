@@ -114,6 +114,8 @@ the global `np.random` state.
 
 ### 5.0 Range policy: slightly beyond what is proven
 
+The week-5 finger and face changes (new ranges, blinks, head pose, face dropout) are listed in `docs/Augmentation_Ranges.md`.
+
 The user wants the ranges to be ambitious. Every range in the week-4 profiles is therefore set
 **about 25% beyond the widest range the evidence supports** ("proven"), in the direction of more
 variation. Log-uniform ranges are widened by 25% in log space, so that the low and high ends

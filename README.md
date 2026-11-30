@@ -68,8 +68,6 @@ augmentations:
 - Anything tied to the frame (aspect ratio, resolution, how much of the body is in view) is part
   of the input and can vary between datasets.
 
-Candidate augmentations aimed at this input format are listed in [TODO.md](./TODO.md).
-
 ## Augmentation ranges
 
 The week-4 profiles set every range about 25% beyond the widest range the literature supports, so the augmentation is deliberately more varied than what has been proven. The proven range is recorded next to each used one below, and in the YAML comments. See [Augmentation ranges](./docs/Augmentation_Ranges.md) for the 25% rule, the sources and per-row notes.
@@ -88,15 +86,18 @@ The week-4 profiles set every range about 25% beyond the widest range the litera
 | Movement size | no measured range; 0.85–1.15 is Grounding's linguistic example **[L2.10, L2.11]** | 0.8–1.2, log-uniform |
 | Location jitter | σ = 10 mm, truncated at 20 mm (production spread **[T]**) | σ = 12.5 mm, truncated at 25 mm |
 | Joint coupled noise, arms | as arm joints above **[M1, T]** | shoulder/wrist σ = 2.5°, truncated at 5°; elbow σ = 4.75°, truncated at 9.5° |
-| Joint coupled noise, fingers | no published range | σ = 3.75°, truncated at 7.5° (estimate 3° / 6°, widened) |
-| Handshape jitter | no published range; GISLR "finger-tree rotate" gives no angle **[T]** | non-selected and thumb σ = 7.5°; selected σ = 3.75°; selected flexion σ = 2°; all truncated at 2σ |
-| Expression jitter | no published range; lexical mouth patterns excluded **[L7.3, L1.5]** | brows and eyes σ = 0.0625, truncated at 0.125; cheeks/nose σ = 0.0375, truncated at 0.075; mouth/jaw off |
+| Joint coupled noise, fingers | no published range; bounds from MediaPipe ~10° joint error, DIP/PIP coupling, class margins | MCP/PIP σ = 3.75°, truncated at 7.5°; DIP follows PIP at 0.75× (pinky 0.57×); weaker redraws (up to 5) and a 5° margin keep the handshape class |
+| Handshape jitter | no published range; bounds from MediaPipe ~10° joint error, DIP/PIP coupling, class margins | non-selected fingers σ = 10°, cap 20°; selected σ = 3°, cap 6°; abduction σ = 6° / 4°; thumb σ = 10° open (5° twist) / 3° closed; 10° boundary margin; slow drift off (0.5 in ambitious) |
+| Expression jitter | no published range; mm on landmarks, mouth excluded **[L7.3, L1.5]** | brows σ = 1.25 mm, truncated at 3 mm; eyelids and cheeks/nose σ = 0.75 mm, truncated at 2 mm; gaze σ = 4°, truncated at 10°; mouth/jaw off |
+| Blinks | no published range; designer's choice, see `docs/augmentation-evidence/reports/Finger and face augmentation evidence.md` | 0–2 blinks per clip, 100–300 ms each, at least 300 ms apart |
+| Head pose | no published range; designer's choice, see `docs/augmentation-evidence/reports/Finger and face augmentation evidence.md` | yaw and pitch σ = 2.5°, truncated at 5°; roll σ = 1.5°, truncated at 3° |
 | Varied time warp | none: non-uniform warps are excluded **[L6.3, L6.4]** | knot rates 0.7–1.43×, log-uniform |
 | Segment time warp | none: excluded as above | window 20–60% of the clip, factor 0.6–1.65× |
 | Frame dropping | ≥ 10 fps, where human intelligibility stops improving **[T]**; masked runs ≤ 8 frames **[M4, M10]** | ≥ 8 fps; max gap 125 ms; p = 0–0.2; target 12–25 fps |
 | Hand-dropout runs | runs ≤ 8 frames **[M4, M10]**; start rate none, measured 0.039 per detected interior hand-frame (`scripts/measure_hand_dropout.py`) | runs of 1–10 frames; start rate 0–0.05 |
+| Face-dropout runs | no published range; designer's choice, see `docs/augmentation-evidence/reports/Finger and face augmentation evidence.md` | runs of 1–10 frames (mean 3); start rate 0–0.03 |
 
-`configs/slr_week4_default.yaml` turns on the scene augmentations, uniform duration, joint coupled noise on the arms and the fingers, and random frame dropping; everything else is present but off. To run a profile, load it with `load_profile` and pass each clip to `AugmentationChain(profile, skeleton).run(clip)`. Set the clip's camera first with `clip.replace(camera=scene.fit_clip_camera(clip, hands, skeleton, frames=result.frames))`: without it, uncentre is skipped (fallback `no_camera`) and the image-space outputs are `None`.
+`configs/slr_week4_default.yaml` turns on the scene augmentations, uniform duration, joint coupled noise on the arms and the fingers, and random frame dropping; everything else (handshape jitter and the face entries) is present but off. To run a profile, load it with `load_profile` and pass each clip to `AugmentationChain(profile, skeleton).run(clip)`. Set the clip's camera first with `clip.replace(camera=scene.fit_clip_camera(clip, hands, skeleton, frames=result.frames))`: without it, uncentre is skipped (fallback `no_camera`) and the image-space outputs are `None`.
 
 ## Documentation
 

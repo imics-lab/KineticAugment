@@ -45,13 +45,13 @@ test('an edited entry is enabled; its probability and the other entries stay as 
 
 test('a dotted face key edits only its group; a range is written in flow style', () => {
   const out = Lab.buildSavedYaml(BASE, {
-    'face.expression_jitter': { 'brows.sigma': 0.1, 'mouth_jaw.enabled': true },
+    'face.expression_jitter': { 'brows.sigma_mm': 2, 'mouth_jaw.enabled': true },
     'scene.scale': { factor: [0.7, 1.3] },
   }, ['face.expression_jitter', 'scene.scale'], { name: 'face' });
   const face = block(out, 'face', 'expression_jitter');
   assert.match(face, /^ {6}enabled: true/m);
-  assert.match(face, /brows:\n {10}enabled: true {2}# setting: blendshape group on\n {10}sigma: 0\.1 {2}# proven: none — no published range; lexical mouth patterns excluded \[L7\.3, L1\.5\] {2}# viewer: was 0\.0625\n/);
-  assert.match(face, /eyes:\n {10}enabled: true .*\n {10}sigma: 0\.0625 {2}# proven: none — no published range \[L7\.3, L1\.5\]\n/);
+  assert.match(face, /brows:\n {10}enabled: true {2}# setting: face group on\n {10}sigma_mm: 2 {2}# proven: none — no published range; lexical mouth patterns excluded \[L7\.3, L1\.5\] {2}# viewer: was 1\.25\n/);
+  assert.match(face, /eyes:\n {10}enabled: true .*\n {10}sigma_mm: 0\.75 {2}# proven: none — no published range \[L7\.3, L1\.5\]\n/);
   assert.match(face, /mouth_jaw:\n {10}enabled: true {2}# setting: off, lexical .* {2}# viewer: was false\n/);
   assert.match(line(out, /^\s+factor: \[0\.7/), /^ {8}factor: \[0\.7, 1\.3\] {2}# proven: 0\.8-1\.2 \(GISLR \[M10\]\); default\/ambitious use 0\.75-1\.25 {2}# viewer: was \[0\.75, 1\.25\]$/);
 });
@@ -84,7 +84,7 @@ const SCHEMA = {
       knobs: [{ key: 'elbow_sigma_deg', kind: 'scalar', default: 4.75, active: true },
         { key: 'side_mode', kind: 'enum', default: 'mirror', active: true }] },
     { id: 'face.expression_jitter', entry: 'face.expression_jitter', overrides: {},
-      knobs: [{ key: 'brows.sigma', kind: 'scalar', default: 0.0625, active: true },
+      knobs: [{ key: 'brows.sigma_mm', kind: 'scalar', default: 1.25, active: true },
         { key: 'mouth_jaw.enabled', kind: 'bool', default: false, active: true }] },
   ],
 };
@@ -148,7 +148,7 @@ test('parseYaml reads the profile subset: nested maps, flow lists, scalars, comm
   assert.deepEqual(r.body.limb_length_scaling.ranges.bones, ['upper_arm', 'forearm']);
   assert.equal(r.body.limb_length_scaling.ranges.retarget, true);
   assert.equal(r.body.limb_length_scaling.enabled, false);
-  assert.equal(r.face.expression_jitter.ranges.brows.sigma, 0.0625);
+  assert.equal(r.face.expression_jitter.ranges.brows.sigma_mm, 1.25);
   assert.deepEqual(r.temporal.time_warp.ranges.mode_weights, { none: 1, varied: 0, segment: 0 });
   assert.equal(r.temporal.frame_drop.ranges.fill, 'none');
   assert.deepEqual(Lab.parseYaml('a:\n  - 1\n  - x\nb: "q # not a comment"\nc: ~\n'), { a: [1, 'x'], b: 'q # not a comment', c: null });
@@ -157,14 +157,14 @@ test('parseYaml reads the profile subset: nested maps, flow lists, scalars, comm
 test('valuesFromProfile: an enabled entry loads into each variant that uses the key', () => {
   const edits = Lab.savedEdits(SCHEMA, {
     'temporal.time_warp.segment': { values: { segment_factor: [0.5, 2.0] } },
-    'face.expression_jitter': { values: { 'brows.sigma': 0.1, 'mouth_jaw.enabled': true } },
+    'face.expression_jitter': { values: { 'brows.sigma_mm': 2, 'mouth_jaw.enabled': true } },
     'body.joint_coupled_noise': { values: { elbow_sigma_deg: 10 } },
   });
   const text = Lab.buildSavedYaml(BASE, edits.edits, edits.entries, { name: 'back' });
   let got = Lab.valuesFromProfile(SCHEMA, Lab.parseYaml(text));
   assert.deepEqual(got['temporal.time_warp.segment'], { segment_factor: [0.5, 2.0] });
   assert.deepEqual(got['temporal.time_warp.uniform'], {}, 'segment_factor is not a uniform knob');
-  assert.deepEqual(got['face.expression_jitter'], { 'brows.sigma': 0.1, 'mouth_jaw.enabled': true });
+  assert.deepEqual(got['face.expression_jitter'], { 'brows.sigma_mm': 2, 'mouth_jaw.enabled': true });
   assert.deepEqual(got['body.joint_coupled_noise'], { elbow_sigma_deg: 10 }, 'defaults are not copied');
   assert.equal(got['temporal.hand_dropout'], undefined, 'hand dropout is off in the file: not touched');
   assert.deepEqual(got['scene.mirror'], { p: 0.5 }, 'the file\'s p, not the demo p = 1');

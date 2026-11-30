@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Optional, Union
 
 import numpy as np
+from scipy.signal import butter, filtfilt, freqz
 
 _DISTRIBUTIONS = ("uniform", "log_uniform")
 
@@ -90,3 +91,17 @@ def truncated_normal(
         out = np.where(bad, rng.normal(0.0, sigma, size=shape), out)
         bad = np.abs(out) > limit
     return np.asarray(out)
+
+
+def lowpass_noise(
+    rng: np.random.Generator, frames: int, cols: int, fps: float, cutoff_hz: float
+) -> np.ndarray:
+    """Unit-std Gaussian noise low-passed at `cutoff_hz` (zero phase), shape (frames, cols)."""
+    if fps <= 2.0 * cutoff_hz:
+        raise ValueError(f"low-pass noise needs fps > {2.0 * cutoff_hz}, got fps={fps}")
+    b, a = butter(2, cutoff_hz, fs=fps)
+    pad = int(np.ceil(3.0 * fps))
+    noise = rng.normal(size=(frames + 2 * pad, cols))
+    _, h = freqz(b, a, worN=4096)
+    gain = float(np.sqrt(np.mean(np.abs(h) ** 4)))
+    return filtfilt(b, a, noise, axis=0)[pad : pad + frames] / gain

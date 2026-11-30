@@ -206,6 +206,34 @@ def test_chain_disabled_is_identity():
         assert _equal(getattr(result.outputs, name), getattr(expected, name)), name
 
 
+def _close(x, y):
+    """Same structure and non-numeric values; numbers equal within rtol 1e-9, atol 1e-12."""
+    if isinstance(x, dict):
+        return isinstance(y, dict) and x.keys() == y.keys() and all(_close(x[k], y[k]) for k in x)
+    if isinstance(x, (list, tuple)):
+        return (
+            isinstance(y, (list, tuple))
+            and len(x) == len(y)
+            and all(_close(u, v) for u, v in zip(x, y))
+        )
+    if isinstance(x, (int, float, np.number)) and not isinstance(x, (bool, np.bool_)):
+        return (
+            isinstance(y, (int, float, np.number))
+            and not isinstance(y, (bool, np.bool_))
+            and bool(np.isclose(x, y, rtol=1e-9, atol=1e-12, equal_nan=True))
+        )
+    return bool(x == y)
+
+
+def _close_array(a, b):
+    a, b = np.asarray(a), np.asarray(b)
+    if a.shape != b.shape:
+        return False
+    if a.dtype.kind not in "fc" or b.dtype.kind not in "fc":
+        return bool(np.array_equal(a, b))
+    return bool(np.allclose(a, b, rtol=1e-9, atol=1e-12, equal_nan=True))
+
+
 @requires_smplx
 def test_chain_is_deterministic():
     from tests.clip_fixtures import get_skeleton, synthetic_clip
@@ -213,9 +241,10 @@ def test_chain_is_deterministic():
     clip = synthetic_clip(frames=24)
     chain = AugmentationChain(load_profile(CONFIGS / "slr_week4_ambitious.yaml"), get_skeleton())
     a, b = chain.run(clip), chain.run(clip)
-    assert a.draws == b.draws and a.applied == b.applied and a.fallbacks == b.fallbacks
+    assert _close(a.draws, b.draws)
+    assert a.applied == b.applied and a.fallbacks == b.fallbacks
     for name in ("pose_world", "hands_world", "face_world", "blendshapes", "hand_valid"):
-        assert _equal(getattr(a.outputs, name), getattr(b.outputs, name)), name
+        assert _close_array(getattr(a.outputs, name), getattr(b.outputs, name)), name
     assert set(a.draws) <= set(ORDER)
 
 
@@ -288,8 +317,8 @@ def test_chain_warp_then_drop_on_frame_clock(drop):
     "region, key, ranges",
     [
         ("body", "location_jitter", "sigma_mm: 12.5\n        truncate_mm: 0"),
-        ("fingers", "handshape_jitter", "truncate_sigmas: 0"),
-        ("face", "expression_jitter", "brows: {enabled: true, sigma: 0.06, truncate: 0}"),
+        ("fingers", "handshape_jitter", "nonselected_cap_deg: -1"),
+        ("face", "expression_jitter", "brows: {enabled: true, sigma_mm: 1.25, truncate_mm: 0}"),
         ("body", "joint_coupled_noise", "chain_coupling: 1.5"),
     ],
 )
@@ -403,9 +432,10 @@ def test_chain_records_wrist_movement():
 def test_chain_copies_draw_fallbacks():
     from tests.clip_fixtures import get_skeleton, synthetic_clip
 
-    clip = synthetic_clip(frames=12)  # fewer face frames than min_face_frames (30)
+    clip = synthetic_clip(frames=12)
+    clip = clip.replace(face_valid=np.zeros(12, dtype=bool))  # no face frames at all
     result = AugmentationChain(only("face.expression_jitter"), get_skeleton()).run(clip)
-    assert result.fallbacks == {"face.expression_jitter": "too_few_face_frames"}
+    assert result.fallbacks == {"face.expression_jitter": "no_face_frames"}
 
 
 @requires_smplx

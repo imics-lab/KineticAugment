@@ -45,8 +45,8 @@ def test_pane_profile_only_entry_enabled():
 
 def test_pane_profile_values_are_undotted():
     base = load_profile(AMBITIOUS)
-    out = pane_profile(base, _req("face.expression_jitter", values={"brows.sigma": 0.05}))
-    assert out.entry("face.expression_jitter").ranges["brows"]["sigma"] == 0.05
+    out = pane_profile(base, _req("face.expression_jitter", values={"brows.sigma_mm": 0.5}))
+    assert out.entry("face.expression_jitter").ranges["brows"]["sigma_mm"] == 0.5
 
 
 def test_pane_profile_reroll_changes_seed():

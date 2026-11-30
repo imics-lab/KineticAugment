@@ -8,6 +8,7 @@ from kinetic_augment.augmentations.base import AugmentationRegistry
 from kinetic_augment.augmentations.clip import ChainContext
 from kinetic_augment.augmentations.outputs import build_outputs
 from kinetic_augment.augmentations.timing import (
+    FaceDropout,
     FrameDrop,
     HandDropout,
     TimeWarp,
@@ -312,3 +313,59 @@ def test_hand_dropout_truncates_runs():
     aug = HandDropout({"start_rate": [1.0, 1.0], "run_length_mean": 50, "max_run_frames": 4})
     draw = aug.sample(np.random.default_rng(0), Fake(), None)
     assert draw["runs"] and max(r[2] for r in draw["runs"]) <= 4
+
+
+@requires_smplx
+def test_face_dropout_runs():
+    from tests.clip_fixtures import get_skeleton, synthetic_clip
+
+    clip = synthetic_clip(frames=60)
+    fv = np.ones(60, dtype=bool)
+    fv[10:14] = False
+    outputs = build_outputs(clip.replace(face_valid=fv), get_skeleton())
+    aug = FaceDropout({"start_rate": [0.3, 0.3]})
+    total = 0
+    for seed in range(100):
+        draw = aug.sample(np.random.default_rng(seed), outputs, None)
+        out = aug.apply(outputs, draw, None)
+        for start, length in draw["runs"]:
+            assert 1 <= length <= 10
+            assert outputs.face_valid[start : start + length].all()
+            total += length
+        newly = outputs.face_valid & ~out.face_valid
+        assert newly.sum() == sum(r[1] for r in draw["runs"])
+        if draw["runs"]:
+            assert draw["masked_face_frames"] == newly.sum()
+        np.testing.assert_array_equal(out.face_world[10:14], outputs.face_world[10:14])
+        assert np.isnan(out.face_world[newly]).all()
+        assert np.isnan(out.blendshapes[newly]).all()
+        if outputs.face_image is not None:
+            assert np.isnan(out.face_image[newly]).all()
+        keep = ~newly
+        np.testing.assert_array_equal(out.blendshapes[keep], outputs.blendshapes[keep])
+        np.testing.assert_array_equal(out.hands_world, outputs.hands_world)
+    assert total > 0
+    ident = aug.apply(outputs, aug.identity_draw(), None)
+    for name in ("face_world", "face_image", "blendshapes", "face_valid"):
+        np.testing.assert_array_equal(getattr(ident, name), getattr(outputs, name))
+
+
+def test_face_dropout_truncates_runs_and_skips_invalid():
+    class Fake:
+        face_valid = np.ones(200, dtype=bool)
+
+    Fake.face_valid[50:60] = False
+    aug = FaceDropout({"start_rate": [1.0, 1.0], "run_length_mean": 50, "max_run_frames": 4})
+    draw = aug.sample(np.random.default_rng(0), Fake(), None)
+    assert draw["runs"] and max(r[1] for r in draw["runs"]) <= 4
+    for start, length in draw["runs"]:
+        assert Fake.face_valid[start : start + length].all()
+
+
+def test_face_dropout_registered_and_validated():
+    assert AugmentationRegistry.get("temporal.face_dropout") is FaceDropout
+    assert FaceDropout.stage == "outputs"
+    with pytest.raises(ValueError):
+        FaceDropout({"run_length_mean": 0.5})
+    with pytest.raises(ValueError):
+        FaceDropout({"max_run_frames": 0})

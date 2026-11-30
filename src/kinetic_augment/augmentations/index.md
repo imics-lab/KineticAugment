@@ -11,7 +11,7 @@
 | `body.py` | Week-4 body augmentations: coupled arm-joint noise (`body.joint_coupled_noise`), the Tier 1 arm-joint wrapper (`body.tier1_arm_joints`), limb length scaling with wrist retargeting (`body.limb_length_scaling`), movement-size scaling (`body.movement_size`) and location jitter (`body.location_jitter`), plus the shared `retarget_wrists` helper |
 | `handshape.py` | Handshape features (signed finger bend, finger states, spread, thumb abduction), `features_changed`, per-joint flexion axes and the mirrored finger-offset helper |
 | `fingers.py` | Week-4 finger augmentations: coupled finger flexion noise (`fingers.joint_coupled_noise`) and handshape-preserving per-joint jitter (`fingers.handshape_jitter`) |
-| `face.py` | Week-4 face augmentation: blendshape groups, the per-clip ridge expression map (`fit_expression_map`) and expression jitter (`face.expression_jitter`) |
+| `face.py` | Week-4/5 face augmentation: `face_geometry` (head-frame axes and landmark sets) and expression jitter in millimetres (`face.expression_jitter`: brows, eyelids, cheeks, gaze, optional lips; scores follow), blink insertion (`face.blinks`) and a head-pose offset (`face.head_pose`) |
 | `face_mirror.py` | Generated 478-point MediaPipe face mirror table (`FACE_MIRROR`, an involution); produced by `scripts/make_face_mirror.py` |
 | `scene.py` | Week-4 scene augmentations composed into `clip.scene`: mirror, view, scale, uncentre (`scene.*`), plus `fit_clip_camera` and the re-exported `blendshape_mirror` |
 | `profile.py` | Week-4 YAML profile loader (`load_profile`, with enable/disable overrides and range-key validation) and `tier1_ranges` |
@@ -19,7 +19,7 @@
 | `extrinsic.py` | Landmark-space transforms: rotation, scaling, flip, trajectory jitter, noise |
 | `intrinsic.py` | SMPL-X parameter-space joint, hand, coupled and global-orientation perturbations |
 | `temporal.py` | Time warping, speed variation, frame dropping |
-| `timing.py` | Week-4 temporal augmentations: time warp modes (uniform, varied speed, slowed segment), frame dropping (rate or random with a gap limit; none/hold/interpolate fill) and hand-dropout runs |
+| `timing.py` | Week-4 temporal augmentations: time warp modes (uniform, varied speed, slowed segment), frame dropping (rate or random with a gap limit; none/hold/interpolate fill) hand-dropout runs and face-dropout runs (`temporal.face_dropout`) |
 | `tier1.py` | Tier 1 augmentations (Augmentation_Grounding.md §3: mirror, view, duration, arm joints, scale, uncentre) with a weak-perspective camera that keeps the hands in frame; not in the registry or `Pipeline` |
 | `report.py` | `measure(base, aug, aligned)`: wrist movement, bone-length change, wrist jitter ratio, face rigidity, closest hand-to-face distance and in-frame share for one augmented run |
 | `index.md` | This index |

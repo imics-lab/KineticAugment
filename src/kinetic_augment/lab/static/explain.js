@@ -89,7 +89,7 @@ var Lab = (typeof window !== 'undefined' ? window : globalThis).Lab || {};
   var FALLBACKS = {
     no_camera: 'skipped: the clip has no fitted camera',
     no_valid_redraw: 'every redraw would have changed the handshape, so the hands were left unchanged',
-    too_few_face_frames: 'too few frames with a face, so the face was left unchanged',
+    no_face_frames: 'no frames with a face, so the face was left unchanged',
   };
 
   function unitOf(key) {

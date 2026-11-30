@@ -53,16 +53,28 @@ regions:
         sigma_deg: 3.75  # proven: none — no published range; estimate 3° widened 25%
         truncate_deg: 7.5  # proven: none — no published range; estimate 6° widened 25%
         finger_coupling: 0.5  # proven: none — correlation between neighbouring fingers; designer's choice
-        dip_ratio: 0.667  # setting: DIP flexion follows the PIP by this ratio
+        dip_ratio: 0.75  # setting: DIP flexion follows the PIP by this ratio (index, middle, ring)
+        dip_ratio_pinky: 0.57  # setting: the pinky DIP follows its PIP by this ratio
+        max_redraws: 5  # setting: weaker redraws (halved each time) before the clip is left unchanged
+        feature_margin_deg: 5.0  # setting: how far a finger must stay from a handshape boundary
     handshape_jitter:
       enabled: false  # setting: on/off switch for this augmentation
       probability: 1.0  # setting: chance the augmentation runs on a clip
       ranges:
-        nonselected_sigma_deg: 7.5  # proven: none — no published range ("finger-tree rotate" gives no angle [T])
-        selected_sigma_deg: 3.75  # proven: none — no published range [T]
-        selected_flexion_sigma_deg: 2.0  # proven: none — no published range [T]
-        truncate_sigmas: 2.0  # setting: truncation in standard deviations
-        max_redraws: 5  # setting: redraws allowed before falling back to no change
+        nonselected_flexion_sigma_deg: 10.0  # proven: none — no published range ("finger-tree rotate" gives no angle [T])
+        nonselected_cap_deg: 20.0  # setting: most the total bend of a non-defining finger may change
+        selected_flexion_sigma_deg: 3.0  # proven: none — no published range [T]
+        selected_cap_deg: 6.0  # setting: most the total bend of a defining finger may change
+        nonselected_abduction_sigma_deg: 6.0  # proven: none — no published range [T]
+        selected_abduction_sigma_deg: 4.0  # proven: none — no published range [T]
+        thumb_open_sigma_deg: 10.0  # proven: none — no published range [T]
+        thumb_twist_sigma_deg: 5.0  # proven: none — no published range [T]
+        thumb_closed_sigma_deg: 3.0  # proven: none — no published range [T]
+        boundary_margin_deg: 10.0  # setting: distance a finger's bend keeps from a class boundary
+        dip_residual_sigma_deg: 1.5  # setting: fingertip joint deviation from following the middle joint
+        drift_fraction: 0.0  # setting: share of the cap used as slow drift over time (0 = none)
+        drift_hz: 1.0  # setting: low-pass cut-off of the drift
+        max_redraws: 5  # setting: redraws (at half strength each) allowed before falling back to no change
         feature_margin_deg: 5.0  # setting: margin kept from the handshape class thresholds
   face:
     expression_jitter:
@@ -70,24 +82,43 @@ regions:
       probability: 1.0  # setting: chance the augmentation runs on a clip
       ranges:
         brows:
-          enabled: true  # setting: blendshape group on
-          sigma: 0.0625  # proven: none — no published range; lexical mouth patterns excluded [L7.3, L1.5]
-          truncate: 0.125  # proven: none — no published range [L7.3, L1.5]
+          enabled: true  # setting: face group on
+          sigma_mm: 1.25  # proven: none — no published range; lexical mouth patterns excluded [L7.3, L1.5]
+          truncate_mm: 3.0  # proven: none — no published range [L7.3, L1.5]
         eyes:
-          enabled: true  # setting: blendshape group on
-          sigma: 0.0625  # proven: none — no published range [L7.3, L1.5]
-          truncate: 0.125  # proven: none — no published range [L7.3, L1.5]
+          enabled: true  # setting: face group on
+          sigma_mm: 0.75  # proven: none — no published range [L7.3, L1.5]
+          truncate_mm: 2.0  # proven: none — no published range [L7.3, L1.5]
         cheeks_nose:
-          enabled: true  # setting: blendshape group on
-          sigma: 0.0375  # proven: none — no published range [L7.3, L1.5]
-          truncate: 0.075  # proven: none — no published range [L7.3, L1.5]
+          enabled: true  # setting: face group on
+          sigma_mm: 0.75  # proven: none — no published range [L7.3, L1.5]
+          truncate_mm: 2.0  # proven: none — no published range [L7.3, L1.5]
+        gaze:
+          enabled: true  # setting: face group on
+          sigma_deg: 4.0  # proven: none — no published range [L7.3, L1.5]
+          truncate_deg: 10.0  # proven: none — no published range [L7.3, L1.5]
         mouth_jaw:
           enabled: false  # setting: off, lexical mouth patterns can change the sign [L7.3, L1.5]
-          sigma: 0.0375  # proven: none — no published range; only used if switched on for an experiment
-          truncate: 0.075  # proven: none — no published range; only used if switched on for an experiment
-        frame_noise: 0.0  # proven: none — per-frame noise is off
-        min_face_frames: 30  # setting: fewest face frames a clip needs for the jitter
-        ridge_alpha: 0.01  # setting: ridge penalty of the blendshape-to-points fit
+          scale: [0.8, 1.2]  # proven: none — lip-size factor, log-uniform; only used if switched on for an experiment
+        side_coupling: 0.7  # setting: how alike the two sides of the face change (0 = independent, 1 = identical)
+        frame_noise_mm: 0.0  # proven: none — per-frame noise is off
+    blinks:
+      enabled: false  # setting: on/off switch for this augmentation
+      probability: 1.0  # setting: chance the augmentation runs on a clip
+      ranges:
+        count: [0, 2]  # proven: none — no published range; designer's choice, see docs/augmentation-evidence/reports/Finger and face augmentation evidence.md
+        duration_ms: [100, 300]  # proven: none — no published range; designer's choice, see docs/augmentation-evidence/reports/Finger and face augmentation evidence.md
+        min_gap_ms: 300  # setting: shortest time between two inserted blinks
+    head_pose:
+      enabled: false  # setting: on/off switch for this augmentation
+      probability: 1.0  # setting: chance the augmentation runs on a clip
+      ranges:
+        yaw_sigma_deg: 2.5  # proven: none — no published range; designer's choice, see docs/augmentation-evidence/reports/Finger and face augmentation evidence.md
+        yaw_truncate_deg: 5.0  # proven: none — no published range; designer's choice, see docs/augmentation-evidence/reports/Finger and face augmentation evidence.md
+        pitch_sigma_deg: 2.5  # proven: none — no published range; designer's choice, see docs/augmentation-evidence/reports/Finger and face augmentation evidence.md
+        pitch_truncate_deg: 5.0  # proven: none — no published range; designer's choice, see docs/augmentation-evidence/reports/Finger and face augmentation evidence.md
+        roll_sigma_deg: 1.5  # proven: none — no published range; designer's choice, see docs/augmentation-evidence/reports/Finger and face augmentation evidence.md
+        roll_truncate_deg: 3.0  # proven: none — no published range; designer's choice, see docs/augmentation-evidence/reports/Finger and face augmentation evidence.md
   temporal:
     time_warp:
       enabled: true  # setting: on/off switch for this augmentation
@@ -122,6 +153,13 @@ regions:
         start_rate: [0.0, 0.05]  # proven: none — measured 0.039 run starts per detected interior hand-frame (scripts/measure_hand_dropout.py)
         run_length_mean: 1.9  # proven: none — measured mean interior run length (scripts/measure_hand_dropout.py)
         max_run_frames: 8  # proven: runs ≤8 frames [M4, M10]; default/ambitious use 10
+    face_dropout:
+      enabled: false  # setting: on/off switch for this augmentation
+      probability: 1.0  # setting: chance the augmentation runs on a clip
+      ranges:
+        start_rate: [0.0, 0.03]  # proven: none — no published range; designer's choice, see docs/augmentation-evidence/reports/Finger and face augmentation evidence.md
+        run_length_mean: 3.0  # proven: none — no published range; designer's choice, see docs/augmentation-evidence/reports/Finger and face augmentation evidence.md
+        max_run_frames: 10  # setting: longest face dropout run
   scene:
     mirror:
       enabled: true  # setting: on/off switch for this augmentation

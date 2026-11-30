@@ -125,22 +125,20 @@ def test_finger_noise_pins_to_truncation():
 def test_face_pins_enabled_groups_only():
     _, high, aug, *_ = _pin("face.expression_jitter", "high")
     _, low, *_ = _pin("face.expression_jitter", "low")
-    assert high["noise"] is None
-    names = synthetic_clip(frames=4).blendshape_names[1:]
-    for i, n in enumerate(names):
-        if n.startswith("brow") or n.startswith("eye"):
-            assert high["offsets"][i] == 0.125 and low["offsets"][i] == -0.125
-        elif n.startswith("cheekSquint") or n.startswith("noseSneer"):
-            assert high["offsets"][i] == 0.075 and low["offsets"][i] == -0.075
-        else:  # mouth_jaw is disabled: stays zero
-            assert high["offsets"][i] == 0.0 and low["offsets"][i] == 0.0
+    assert high["noise_mm"] is None
+    for key, limit in (("brows_mm", 3.0), ("eyes_mm", 2.0), ("cheeks_mm", 2.0)):
+        assert high[key] == {"x_neg": limit, "x_pos": limit}
+        assert low[key] == {"x_neg": -limit, "x_pos": -limit}
+    assert high["gaze_deg"] == {"yaw": 10.0, "pitch": 10.0}
+    assert low["gaze_deg"] == {"yaw": -10.0, "pitch": -10.0}
+    assert high["mouth_scale"] == 1.0 and low["mouth_scale"] == 1.0  # mouth_jaw is disabled
 
 
 def test_face_drops_frame_noise():
-    profile, aug, tier1, clip, draw = _setup("face.expression_jitter", frame_noise=0.05)
-    assert draw["noise"] is not None
+    profile, aug, tier1, clip, draw = _setup("face.expression_jitter", frame_noise_mm=0.5)
+    assert draw["noise_mm"] is not None
     out = extreme_draw("face.expression_jitter", draw, aug.ranges, tier1, "high")
-    assert out["noise"] is None
+    assert out["noise_mm"] is None
 
 
 def test_view_pins_to_tier1_limits():

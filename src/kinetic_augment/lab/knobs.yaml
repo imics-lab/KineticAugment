@@ -260,7 +260,8 @@ fingers.joint_coupled_noise:
   - the timing
   proven: No published range
   used: Typical change 3.75° per joint, at most 7.5° (σ 3.75°, ≤ 7.5°; an estimate of 3° and 6°, widened
-    by a quarter)
+    by a quarter); the fingertip joint follows 0.75 of the middle joint (0.57 for the pinky); a draw that
+    would change the handshape is redrawn weaker, up to 5 times
   note: 'The change is a few degrees per joint: use the hand views to see it.'
   extreme: true
   knobs:
@@ -312,74 +313,21 @@ fingers.joint_coupled_noise:
     step: 0.01
     share: false
     active: true
-fingers.handshape_jitter:
-  title: Handshape-safe finger jitter
-  does: 'Jitters every finger joint while keeping the handshape: which fingers are selected, open or closed,
-    how far apart they are, and the thumb. If a random change would turn it into a different handshape,
-    a new change is drawn; after 5 tries the clip is left unchanged.'
-  changes:
-  - the joints of the fingers that do not define the handshape, and the thumb, most (typical change 7.5°);
-    the defining fingers less
-  keeps:
-  - the handshape class
-  - the arms, wrists and face
-  - the timing
-  proven: No published range; GISLR's “finger-tree rotate” gives no angle [T]
-  used: Typical change 7.5° for the non-defining fingers and thumb, 3.75° for the defining fingers and
-    2° for their bend, never more than twice the typical size (σ 7.5°, 3.75°, flexion σ 2°, all ≤ 2σ)
-  extreme: false
-  knobs:
-  - key: nonselected_sigma_deg
+  - key: dip_ratio_pinky
     kind: scalar
-    plain: How much the fingers that do not define the handshape, and the thumb, are jittered.
-    technical: non-selected σ (nonselected_sigma_deg)
-    unit: °
+    plain: How much the pinky's fingertip joint follows its middle joint's change.
+    technical: pinky DIP-to-PIP ratio (dip_ratio_pinky)
+    unit: ''
     proven: null
     limits:
     - 0
-    - 15
-    step: 0.25
-    share: true
-    active: true
-  - key: selected_sigma_deg
-    kind: scalar
-    plain: How much the fingers that define the handshape are jittered.
-    technical: selected σ (selected_sigma_deg)
-    unit: °
-    proven: null
-    limits:
-    - 0
-    - 8
-    step: 0.25
-    share: true
-    active: true
-  - key: selected_flexion_sigma_deg
-    kind: scalar
-    plain: How much the defining fingers' bend is jittered.
-    technical: selected flexion σ (selected_flexion_sigma_deg)
-    unit: °
-    proven: null
-    limits:
-    - 0
-    - 4
-    step: 0.25
-    share: false
-    active: true
-  - key: truncate_sigmas
-    kind: scalar
-    plain: How many typical sizes of change (σ) a joint may move away from where it was, at most.
-    technical: truncation (truncate_sigmas)
-    unit: σ
-    proven: null
-    limits:
-    - 0.5
-    - 4
-    step: 0.1
+    - 1
+    step: 0.01
     share: false
     active: true
   - key: max_redraws
     kind: scalar
-    plain: How many times a draw that would change the handshape is retried before leaving the clip alone.
+    plain: How many times a draw that would change the handshape is retried at half strength before leaving the clip alone.
     technical: max redraws (max_redraws)
     unit: tries
     proven: null
@@ -392,8 +340,208 @@ fingers.handshape_jitter:
     active: true
   - key: feature_margin_deg
     kind: scalar
-    plain: How far a finger must stay from the angle at which its handshape would count as a different
-      shape.
+    plain: How far a finger must stay from the angle at which its handshape would count as a different shape.
+    technical: feature margin (feature_margin_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 10
+    step: 0.5
+    share: false
+    active: true
+fingers.handshape_jitter:
+  title: Handshape-safe finger jitter
+  does: 'Bends the finger joints the way real fingers move (knuckle and middle joint together, the fingertip
+    joint following) while keeping the handshape: which fingers are selected, open or closed, how far
+    apart they are, and the thumb. If a change would turn it into a different handshape, a weaker one is
+    drawn; after 5 tries the clip is left unchanged.'
+  changes:
+  - the bend of the fingers that do not define the handshape, most (typical change 10°, at most 20°);
+    the defining fingers less (3°, at most 6°), and the thumb
+  keeps:
+  - the handshape class
+  - the arms, wrists and face
+  - the timing
+  proven: No published range; GISLR's “finger-tree rotate” gives no angle [T]
+  used: Typical bend change 10° (at most 20°) for the non-defining fingers and 3° (at most 6°) for the
+    defining fingers, kept 10° short of the open/curved/closed boundaries; sideways spread 6° and 4°;
+    thumb 10° open (5° twist) or 3° closed, at most twice those. Drift (drift_fraction) is 0 by default
+    and 0.5 in the ambitious profile; up to 5 weaker redraws (max_redraws), 5° margin from the handshape classes
+  extreme: false
+  knobs:
+  - key: nonselected_flexion_sigma_deg
+    kind: scalar
+    plain: How much the fingers that do not define the handshape bend more or less.
+    technical: non-selected flexion σ (nonselected_flexion_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 20
+    step: 0.25
+    share: true
+    active: true
+  - key: nonselected_cap_deg
+    kind: scalar
+    plain: The most those fingers' total bend can change.
+    technical: non-selected cap (nonselected_cap_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 40
+    step: 0.5
+    share: false
+    active: true
+  - key: selected_flexion_sigma_deg
+    kind: scalar
+    plain: How much the fingers that define the handshape bend more or less.
+    technical: selected flexion σ (selected_flexion_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 8
+    step: 0.25
+    share: true
+    active: true
+  - key: selected_cap_deg
+    kind: scalar
+    plain: The most the defining fingers' total bend can change.
+    technical: selected cap (selected_cap_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 15
+    step: 0.5
+    share: false
+    active: true
+  - key: nonselected_abduction_sigma_deg
+    kind: scalar
+    plain: How much the non-defining fingers spread sideways at the knuckle.
+    technical: non-selected abduction σ (nonselected_abduction_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 12
+    step: 0.25
+    share: false
+    active: true
+  - key: selected_abduction_sigma_deg
+    kind: scalar
+    plain: How much the defining fingers spread sideways at the knuckle.
+    technical: selected abduction σ (selected_abduction_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 8
+    step: 0.25
+    share: false
+    active: true
+  - key: thumb_open_sigma_deg
+    kind: scalar
+    plain: How much an open (held out) thumb is moved.
+    technical: open thumb σ (thumb_open_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 20
+    step: 0.25
+    share: false
+    active: true
+  - key: thumb_twist_sigma_deg
+    kind: scalar
+    plain: How much an open thumb is twisted at its base.
+    technical: thumb twist σ (thumb_twist_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 10
+    step: 0.25
+    share: false
+    active: true
+  - key: thumb_closed_sigma_deg
+    kind: scalar
+    plain: How much a closed (tucked) thumb is moved.
+    technical: closed thumb σ (thumb_closed_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 8
+    step: 0.25
+    share: false
+    active: true
+  - key: boundary_margin_deg
+    kind: scalar
+    plain: How far from the open/curved/closed boundary a finger's bend must stay before it may move at all.
+    technical: boundary margin (boundary_margin_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 20
+    step: 0.5
+    share: false
+    active: true
+  - key: dip_residual_sigma_deg
+    kind: scalar
+    plain: Extra random bend of the fingertip joint beyond following the middle joint.
+    technical: DIP residual σ (dip_residual_sigma_deg)
+    unit: °
+    proven: null
+    limits:
+    - 0
+    - 4
+    step: 0.25
+    share: false
+    active: true
+  - key: drift_fraction
+    kind: scalar
+    plain: How much of each finger's allowed change drifts slowly over time (0 = none).
+    technical: drift fraction (drift_fraction)
+    unit: 0–1
+    proven: null
+    limits:
+    - 0
+    - 1
+    step: 0.05
+    share: false
+    active: true
+  - key: drift_hz
+    kind: scalar
+    plain: How fast that slow drift wanders.
+    technical: drift rate (drift_hz)
+    unit: Hz
+    proven: null
+    limits:
+    - 0.1
+    - 2
+    step: 0.1
+    share: false
+    active: true
+  - key: max_redraws
+    kind: scalar
+    plain: How many times a draw that would change the handshape is retried at half strength before leaving the clip alone.
+    technical: max redraws (max_redraws)
+    unit: tries
+    proven: null
+    limits:
+    - 0
+    - 10
+    step: 1
+    share: false
+    integer: true
+    active: true
+  - key: feature_margin_deg
+    kind: scalar
+    plain: How far a finger must stay from the angle at which its handshape would count as a different shape.
     technical: feature margin (feature_margin_deg)
     unit: °
     proven: null
@@ -405,27 +553,27 @@ fingers.handshape_jitter:
     active: true
 face.expression_jitter:
   title: Facial expression jitter
-  does: 'Shifts the facial expression a little for the whole clip: the brow, eye and cheek/nose expression
-    scores (blendshapes) each get one random offset, and the face points move to match through a map from
-    scores to points fitted on the clip. Mouth and jaw stay as they are, since mouth patterns can change
-    the sign.'
+  does: 'Shifts the face points directly, in millimetres, for the whole clip: each brow, the upper eyelids
+    and the cheeks get one random up/down offset (the two sides partly alike), and the eyes get one random
+    gaze turn. The expression scores (blendshapes) are updated to match. Mouth and jaw stay as they are,
+    since mouth patterns can change the sign.'
   changes:
-  - the brows, eyelids and cheeks, by a few millimetres
+  - the brows, upper eyelids and cheeks, by a few millimetres
+  - where the eyes look, by a few degrees
   - the face expression scores (blendshapes)
   keeps:
   - the mouth and jaw
   - the head's direction and the face points that do not move with expression
   - the body, hands and timing
   proven: No published range; mouth patterns excluded because they can carry meaning [L7.3, L1.5]
-  used: Typical change 0.0625 for brows and eyes, at most 0.125; 0.0375 for cheeks and nose, at most 0.075;
-    mouth and jaw off. Scores run from 0 (none) to 1 (full) (σ 0.0625, ≤ 0.125; cheeks/nose σ 0.0375,
-    ≤ 0.075)
+  used: Typical change 1.25 mm for brows, at most 3 mm; 0.75 mm for eyelids and cheeks/nose, at most 2 mm;
+    gaze 4°, at most 10°; mouth and jaw off (σ 1.25 mm, ≤ 3 mm; eyes/cheeks σ 0.75 mm, ≤ 2 mm; gaze σ 4°, ≤ 10°)
   note: 'The change is a few millimetres: use the face view to see it.'
   extreme: true
   knobs:
   - key: brows.enabled
     kind: bool
-    plain: Whether the brow expression is changed at all.
+    plain: Whether the brow is changed at all.
     technical: brow switch (brows.enabled)
     unit: ''
     proven: null
@@ -433,67 +581,67 @@ face.expression_jitter:
     step: null
     share: false
     active: true
-  - key: brows.sigma
+  - key: brows.sigma_mm
     kind: scalar
-    plain: How much the brow expression score is changed, typically (scores run from 0 = none to 1 = full).
-    technical: brow σ (brows.sigma)
-    unit: score
+    plain: How far the brow is moved up or down, typically.
+    technical: brow σ (brows.sigma_mm)
+    unit: 'mm'
     proven: null
     limits:
     - 0
-    - 0.125
-    step: 0.0025
+    - 3
+    step: 0.05
     share: true
     active: true
-  - key: brows.truncate
+  - key: brows.truncate_mm
     kind: scalar
-    plain: The most the brow expression score can ever be changed (scores run from 0 = none to 1 = full).
-    technical: brow truncation (brows.truncate)
-    unit: score
+    plain: The most the brow can ever be moved.
+    technical: brow truncation (brows.truncate_mm)
+    unit: 'mm'
     proven: null
     limits:
-    - 0.005
-    - 0.25
-    step: 0.0025
+    - 0.1
+    - 6
+    step: 0.05
     share: false
     active: true
   - key: eyes.enabled
     kind: bool
-    plain: Whether the eye expression is changed at all.
-    technical: eye switch (eyes.enabled)
+    plain: Whether the eyelid is changed at all.
+    technical: eyelid switch (eyes.enabled)
     unit: ''
     proven: null
     limits: null
     step: null
     share: false
     active: true
-  - key: eyes.sigma
+  - key: eyes.sigma_mm
     kind: scalar
-    plain: How much the eye expression score is changed, typically (scores run from 0 = none to 1 = full).
-    technical: eye σ (eyes.sigma)
-    unit: score
+    plain: How far the eyelid is moved up or down, typically.
+    technical: eyelid σ (eyes.sigma_mm)
+    unit: 'mm'
     proven: null
     limits:
     - 0
-    - 0.125
-    step: 0.0025
+    - 2
+    step: 0.05
     share: true
     active: true
-  - key: eyes.truncate
+  - key: eyes.truncate_mm
     kind: scalar
-    plain: The most the eye expression score can ever be changed (scores run from 0 = none to 1 = full).
-    technical: eye truncation (eyes.truncate)
-    unit: score
+    plain: The most the eyelid can ever be moved.
+    technical: eyelid truncation (eyes.truncate_mm)
+    unit: 'mm'
     proven: null
     limits:
-    - 0.005
-    - 0.25
-    step: 0.0025
+    - 0.1
+    - 4
+    step: 0.05
     share: false
     active: true
   - key: cheeks_nose.enabled
     kind: bool
-    plain: Whether the cheek and nose expression is changed at all.
+    plain: Whether the cheek and nose is changed at all.
     technical: cheek and nose switch (cheeks_nose.enabled)
     unit: ''
     proven: null
@@ -501,104 +649,246 @@ face.expression_jitter:
     step: null
     share: false
     active: true
-  - key: cheeks_nose.sigma
+  - key: cheeks_nose.sigma_mm
     kind: scalar
-    plain: How much the cheek and nose expression score is changed, typically (scores run from 0 = none
-      to 1 = full).
-    technical: cheek and nose σ (cheeks_nose.sigma)
-    unit: score
+    plain: How far the cheek and nose is moved up or down, typically.
+    technical: cheek and nose σ (cheeks_nose.sigma_mm)
+    unit: 'mm'
     proven: null
     limits:
     - 0
-    - 0.075
-    step: 0.0025
+    - 2
+    step: 0.05
     share: false
     active: true
-  - key: cheeks_nose.truncate
+  - key: cheeks_nose.truncate_mm
     kind: scalar
-    plain: The most the cheek and nose expression score can ever be changed (scores run from 0 = none
-      to 1 = full).
-    technical: cheek and nose truncation (cheeks_nose.truncate)
-    unit: score
+    plain: The most the cheek and nose can ever be moved.
+    technical: cheek and nose truncation (cheeks_nose.truncate_mm)
+    unit: 'mm'
     proven: null
     limits:
-    - 0.005
-    - 0.15
-    step: 0.0025
+    - 0.1
+    - 4
+    step: 0.05
     share: false
     active: true
-  - key: mouth_jaw.enabled
+  - key: gaze.enabled
     kind: bool
-    plain: Whether the mouth and jaw expression is changed at all.
-    technical: mouth and jaw switch (mouth_jaw.enabled)
+    plain: Whether the direction the eyes look is changed at all.
+    technical: gaze switch (gaze.enabled)
     unit: ''
     proven: null
     limits: null
     step: null
     share: false
     active: true
-  - key: mouth_jaw.sigma
+  - key: gaze.sigma_deg
     kind: scalar
-    plain: How much the mouth and jaw expression score is changed, typically (scores run from 0 = none
-      to 1 = full).
-    technical: mouth and jaw σ (mouth_jaw.sigma)
-    unit: score
+    plain: How far the eyes are turned (left-right and up-down), typically.
+    technical: gaze σ (gaze.sigma_deg)
+    unit: '°'
     proven: null
     limits:
     - 0
-    - 0.075
-    step: 0.0025
+    - 10
+    step: 0.25
     share: false
     active: true
-  - key: mouth_jaw.truncate
+  - key: gaze.truncate_deg
     kind: scalar
-    plain: The most the mouth and jaw expression score can ever be changed (scores run from 0 = none to
-      1 = full).
-    technical: mouth and jaw truncation (mouth_jaw.truncate)
-    unit: score
+    plain: The most the eyes can ever be turned.
+    technical: gaze truncation (gaze.truncate_deg)
+    unit: '°'
     proven: null
     limits:
-    - 0.005
-    - 0.15
-    step: 0.0025
+    - 0.5
+    - 20
+    step: 0.25
     share: false
     active: true
-  - key: frame_noise
-    kind: scalar
-    plain: Extra frame-by-frame flicker added to the expression scores (0 = none).
-    technical: per-frame noise (frame_noise)
-    unit: score
-    proven: null
-    limits:
-    - 0
-    - 0.05
-    step: 0.0025
-    share: false
-    active: true
-  - key: min_face_frames
-    kind: scalar
-    plain: The fewest frames with a visible face a clip needs before its face is changed.
-    technical: min face frames (min_face_frames)
-    unit: frames
-    proven: null
-    limits:
-    - 1
-    - 120
-    step: 1
-    share: false
-    integer: true
-    active: true
-  - key: ridge_alpha
-    kind: scalar
-    plain: How cautious the fit that moves face points to match the expression is (higher = smaller, smoother
-      moves).
-    technical: ridge penalty (ridge_alpha)
+  - key: mouth_jaw.enabled
+    kind: bool
+    plain: Whether the lips are scaled at all.
+    technical: mouth switch (mouth_jaw.enabled)
     unit: ''
     proven: null
+    limits: null
+    step: null
+    share: false
+    active: true
+  - key: mouth_jaw.scale
+    kind: range
+    plain: How much bigger or smaller the lips are made, as a range of scale factors.
+    technical: lip scale (mouth_jaw.scale)
+    unit: '×'
+    proven: null
     limits:
-    - 0.001
-    - 0.1
-    step: 0.001
+    - 0.5
+    - 1.5
+    step: 0.01
+    share: false
+    active: true
+  - key: side_coupling
+    kind: scalar
+    plain: How much the left and right sides of the face change alike (0 = independently, 1 = identically).
+    technical: side coupling (side_coupling)
+    unit: '0–1'
+    proven: null
+    limits:
+    - 0
+    - 1
+    step: 0.05
+    share: false
+    active: true
+  - key: frame_noise_mm
+    kind: scalar
+    plain: Extra frame-by-frame flicker added to the brow, eyelid and cheek moves (0 = none).
+    technical: per-frame noise (frame_noise_mm)
+    unit: 'mm'
+    proven: null
+    limits:
+    - 0
+    - 1
+    step: 0.05
+    share: false
+    active: true
+face.blinks:
+  title: Blinks
+  does: 'Adds 0 to 2 blinks to the clip: the upper eyelids close onto the lower lids and open again, with the
+    eyelid blink scores (blendshapes) updated to match. The number, the timing and the length of each blink
+    are drawn once per clip, and blinks keep a minimum gap.'
+  changes:
+  - the upper eyelid points and the eye-blink scores, for 100–300 ms at a time
+  keeps:
+  - the brows, mouth, gaze, head and the rest of the face
+  - the body, hands and timing
+  proven: No published range; blink length and rate come from the evidence report
+  used: 0 to 2 blinks per clip, each 100–300 ms long, at least 300 ms apart
+  note: 'The blink is quick: step through the face view to see the eyelids close.'
+  extreme: false
+  knobs:
+  - key: count
+    kind: range
+    plain: How many blinks are added, as a range of whole numbers.
+    technical: blink count (count)
+    unit: 'blinks'
+    proven: null
+    limits:
+    - 0
+    - 6
+    step: 1
+    share: true
+    integer: true
+    active: true
+  - key: duration_ms
+    kind: range
+    plain: How long one blink lasts, as a range of milliseconds.
+    technical: blink length (duration_ms)
+    unit: 'ms'
+    proven: null
+    limits:
+    - 50
+    - 500
+    step: 10
+    share: true
+    active: true
+  - key: min_gap_ms
+    kind: scalar
+    plain: The shortest time allowed between two blinks.
+    technical: minimum gap (min_gap_ms)
+    unit: 'ms'
+    proven: null
+    limits:
+    - 0
+    - 1000
+    step: 50
+    share: false
+    active: true
+face.head_pose:
+  title: Head turn
+  does: 'Turns the head a little, the same for the whole clip: left or right (yaw), up or down (pitch) and tilt
+    (roll). The face rides on the head, so it turns with it.'
+  changes:
+  - the head's direction, by a few degrees
+  keeps:
+  - the body, arms, hands and timing
+  - the face's own shape and expression
+  proven: No published range; bounds follow the evidence report
+  used: Typical turn 2.5° for yaw and pitch, at most 5°; roll 1.5°, at most 3° (σ, the typical size of a change)
+  note: 'The change is a few degrees: use the face view to see it.'
+  extreme: false
+  knobs:
+  - key: yaw_sigma_deg
+    kind: scalar
+    plain: How far the head is turned (yaw), typically.
+    technical: yaw σ (yaw_sigma_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0
+    - 6
+    step: 0.25
+    share: true
+    active: true
+  - key: yaw_truncate_deg
+    kind: scalar
+    plain: The most the head can ever be turned (yaw).
+    technical: yaw truncation (yaw_truncate_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0.25
+    - 12
+    step: 0.25
+    share: false
+    active: true
+  - key: pitch_sigma_deg
+    kind: scalar
+    plain: How far the head is turned (pitch), typically.
+    technical: pitch σ (pitch_sigma_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0
+    - 6
+    step: 0.25
+    share: false
+    active: true
+  - key: pitch_truncate_deg
+    kind: scalar
+    plain: The most the head can ever be turned (pitch).
+    technical: pitch truncation (pitch_truncate_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0.25
+    - 12
+    step: 0.25
+    share: false
+    active: true
+  - key: roll_sigma_deg
+    kind: scalar
+    plain: How far the head is turned (roll), typically.
+    technical: roll σ (roll_sigma_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0
+    - 6
+    step: 0.25
+    share: false
+    active: true
+  - key: roll_truncate_deg
+    kind: scalar
+    plain: The most the head can ever be turned (roll).
+    technical: roll truncation (roll_truncate_deg)
+    unit: '°'
+    proven: null
+    limits:
+    - 0.25
+    - 12
+    step: 0.25
     share: false
     active: true
 temporal.time_warp.uniform:
@@ -1087,6 +1377,57 @@ temporal.hand_dropout:
     proven:
     - 1
     - 8
+    limits:
+    - 1
+    - 20
+    step: 1
+    share: false
+    integer: true
+    active: true
+temporal.face_dropout:
+  title: Face goes missing
+  does: 'Removes the face for short runs of frames, as when the tracker (MediaPipe) loses it. A run starts with a
+    set chance at each frame, lasts 3 frames on average and at most 10.'
+  changes:
+  - 'the face in the dropped frames: the tracker loses it (its values are missing and marked invalid)'
+  keeps:
+  - the body and hands
+  - every other frame
+  - the timing
+  proven: No published range; the start chance and run length come from the evidence report
+  used: Runs of 1–10 frames, starting with a chance of 0–0.03 per frame
+  extreme: false
+  knobs:
+  - key: start_rate
+    kind: range
+    plain: How likely the face is to go missing at any frame, as a range of chances per frame.
+    technical: start rate (start_rate)
+    unit: 'per frame'
+    proven: null
+    limits:
+    - 0
+    - 0.1
+    step: 0.005
+    share: true
+    active: true
+  - key: run_length_mean
+    kind: scalar
+    plain: How many frames a missing face stays missing, on average.
+    technical: mean run length (run_length_mean)
+    unit: 'frames'
+    proven: null
+    limits:
+    - 1
+    - 6
+    step: 0.1
+    share: false
+    active: true
+  - key: max_run_frames
+    kind: scalar
+    plain: The longest the face can stay missing.
+    technical: max run (max_run_frames)
+    unit: 'frames'
+    proven: null
     limits:
     - 1
     - 20

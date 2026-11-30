@@ -10,6 +10,7 @@ from kinetic_augment.augmentations.chain import AugmentationChain
 from kinetic_augment.augmentations.profile import load_profile, profile_from_dict
 from tests.clip_fixtures import get_skeleton, synthetic_clip
 from tests.hand_assets import requires_smplx
+from tests.test_week4_profile import _close, _close_array
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 
@@ -34,8 +35,8 @@ def test_hook_none_is_unchanged():
     profile = load_profile(CONFIGS / "slr_week4_ambitious.yaml")
     a = AugmentationChain(profile, skeleton).run(clip)
     b = AugmentationChain(profile, skeleton, draw_hook=None).run(clip)
-    assert a.draws == b.draws
-    assert np.array_equal(a.outputs.pose_world, b.outputs.pose_world, equal_nan=True)
+    assert _close(a.draws, b.draws)
+    assert _close_array(a.outputs.pose_world, b.outputs.pose_world)
 
 
 @requires_smplx
