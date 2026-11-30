@@ -212,6 +212,8 @@ __marimo__/
 .claude_index/
 .claude_cache/
 .claudeignore
+.claude/
+.cloudroom/
 
 .fuse_hidden*
 
@@ -233,15 +235,28 @@ models/vposer/*.pt
 
 # Raw dataset videos (kept local; not redistributed)
 /data/metsis_new_unseen_sign_videos/
+# ETRI-Activity3D footage and landmarks derived from it (ETRI licence; cite the IROS 2020 paper)
+/data/etri_activity3d/*
+!/data/etri_activity3d/index.md
+
+# Landmark cache for the generate-check-fix loop (derived; regenerate with scripts/build_generation_cache.py)
+/data/generation_cache/*
+!/data/generation_cache/index.md
 
 # WLASL annotations (download from github.com/dxli94/WLASL; not redistributed)
 /data/wlasl/WLASL_v0.3.json
 # Round-trip viewer data (derived; source frames of signers)
 /demo/round_trip/clips/
 /demo/round_trip/clips.json
+/demo/etri_viewer/clips/
 
 # Brainstorm and plan-execution scratch
 .superpowers/
 
 # Personal notes kept out of the shared repo
 docs/Resume_Handoff.md
+
+# Hands23 detector: isolated venv and third-party checkout (scripts/run_hands23.py)
+/.venv-hands23
+/external/*
+!/external/index.md

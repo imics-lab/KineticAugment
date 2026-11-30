@@ -27,6 +27,8 @@ divide by shoulder width, so augmentations are judged in that output format. See
      `docs/Augmentation_Ranges.md`.
    - Augmentation Lab: `lab/` (`kinetic-lab` server and web page, `scripts/build_lab_share.py` for the
      offline zip). See `docs/augmentation-lab.md`.
+   - ETRI full-body round trip (opt-in `body_mode="full"`): `augmentations/etri.py` and
+     `scripts/run_etri_round_trip.py` (cache and per-group report under `data/etri_activity3d/`).
    - Scripts: `scripts/` (not `scripts/legacy/`); viewer: `demo/round_trip/`; research log: `docs/V1_*`.
 2. **Registry library API.** `pipeline/` (`Pipeline.from_preset` / `from_yaml`, `AugmentationChain`,
    datasets), `augmentations/{base,extrinsic,intrinsic,temporal}.py`, `constraints/`, `evaluation/`,
@@ -113,17 +115,18 @@ Augmentation Lab: `kinetic-lab` starts a local web page for comparing augmentati
 - [`configs/viewer_saved/index.md`](configs/viewer_saved/index.md)
 - [`data/index.md`](data/index.md)
 - [`data/augment_trials/index.md`](data/augment_trials/index.md)
+- [`data/generation_cache/index.md`](data/generation_cache/index.md)
 - [`data/hand_variants/index.md`](data/hand_variants/index.md)
 - [`data/hand_variants/round_trip_eval/index.md`](data/hand_variants/round_trip_eval/index.md)
 - [`data/hand_variants/test_output/index.md`](data/hand_variants/test_output/index.md)
 - [`data/round_trip_eval/index.md`](data/round_trip_eval/index.md)
 - [`data/round_trip_eval/videos/index.md`](data/round_trip_eval/videos/index.md)
-- [`data/round_trip_eval/week2_experiments/index.md`](data/round_trip_eval/week2_experiments/index.md)
 - [`data/sign_videos/index.md`](data/sign_videos/index.md)
 - [`data/test_output/index.md`](data/test_output/index.md)
 - [`data/test_output/videos/index.md`](data/test_output/videos/index.md)
 - [`data/wlasl/index.md`](data/wlasl/index.md)
 - [`demo/index.md`](demo/index.md)
+- [`demo/etri_viewer/index.md`](demo/etri_viewer/index.md)
 - [`demo/round_trip/index.md`](demo/round_trip/index.md)
 - [`docs/index.md`](docs/index.md)
 - [`docs/augmentation-evidence/index.md`](docs/augmentation-evidence/index.md)
@@ -137,16 +140,15 @@ Augmentation Lab: `kinetic-lab` starts a local web page for comparing augmentati
 - [`docs/superpowers/plans/index.md`](docs/superpowers/plans/index.md)
 - [`docs/superpowers/specs/index.md`](docs/superpowers/specs/index.md)
 - [`examples/index.md`](examples/index.md)
+- [`external/index.md`](external/index.md) — third-party Hands23 + Detectron2 checkout and setup (git-ignored)
 - [`models/index.md`](models/index.md)
 - [`models/flame/index.md`](models/flame/index.md)
 - [`models/mano/index.md`](models/mano/index.md)
 - [`models/mediapipe/index.md`](models/mediapipe/index.md)
 - [`models/smplx/index.md`](models/smplx/index.md)
 - [`models/vposer/index.md`](models/vposer/index.md)
-- [`presentation 2/index.md`](<presentation 2/index.md>)
 - [`scripts/index.md`](scripts/index.md)
 - [`scripts/legacy/index.md`](scripts/legacy/index.md)
-- [`scripts/review_checks/index.md`](scripts/review_checks/index.md) — frozen V1 review evidence; per-cluster subfolders each have their own `index.md`
 - [`src/index.md`](src/index.md)
 - [`src/kinetic_augment/index.md`](src/kinetic_augment/index.md)
 - [`src/kinetic_augment/augmentations/index.md`](src/kinetic_augment/augmentations/index.md)
@@ -158,6 +160,7 @@ Augmentation Lab: `kinetic-lab` starts a local web page for comparing augmentati
 - [`src/kinetic_augment/evaluation/datasets/index.md`](src/kinetic_augment/evaluation/datasets/index.md)
 - [`src/kinetic_augment/evaluation/metrics/index.md`](src/kinetic_augment/evaluation/metrics/index.md)
 - [`src/kinetic_augment/evaluation/models/index.md`](src/kinetic_augment/evaluation/models/index.md)
+- [`src/kinetic_augment/generation/index.md`](src/kinetic_augment/generation/index.md)
 - [`src/kinetic_augment/lab/index.md`](src/kinetic_augment/lab/index.md)
 - [`src/kinetic_augment/lab/static/index.md`](src/kinetic_augment/lab/static/index.md)
 - [`src/kinetic_augment/lab/static/data/index.md`](src/kinetic_augment/lab/static/data/index.md)
@@ -166,5 +169,6 @@ Augmentation Lab: `kinetic-lab` starts a local web page for comparing augmentati
 - [`src/kinetic_augment/pipeline/index.md`](src/kinetic_augment/pipeline/index.md)
 - [`src/kinetic_augment/utils/index.md`](src/kinetic_augment/utils/index.md)
 - [`tests/index.md`](tests/index.md)
+- [`tests/fixtures/index.md`](tests/fixtures/index.md)
 - [`tests/js/index.md`](tests/js/index.md)
 - [`tests/js/fixtures/index.md`](tests/js/fixtures/index.md)

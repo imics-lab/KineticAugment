@@ -13,5 +13,6 @@ Node tests (`node --test tests/js/*.test.js`) for the Lab page's classic scripts
 - `panes.test.js` — The panes' per-frame buffers with the vendored three.js (axis flip, missing points, no-body frames draw points but no mesh, mirrored winding, ghost vs solid meshes).
 - `knob_keys.test.js` — Range-knob parity with `share.range_from_marker`, marker arrow keys (`Lab.knobMath.markerKey`) and which keys the timeline leaves alone (`Lab.keyIsForControl`).
 - `share_lazy.test.js` — `ShareSource` loads blob scripts on first use (`Lab.loadScript`), once, frees them after decoding, rejects missing ones.
+- `etri_labels.test.js` — The ETRI viewer's contact labelling (`demo/etri_viewer/labels.js`): open/close marks, reversed marks, same-hand overlap refusal, remove, sorted `toJSON`, `fromJSON` validation. `tests/test_etri_labels_js.py` checks Python's `load_labels` accepts what it writes.
 - `fixtures/` — Generated fixtures, committed so `node --test` runs alone (see `fixtures/index.md`).
 - `index.md` — Index of this folder.

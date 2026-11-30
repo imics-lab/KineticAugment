@@ -92,6 +92,11 @@ class SMPLXSkeleton:
         nose = vertex_ids["smplx"]["nose"]
         self._nose_template = template[nose]
         self._nose_shapedirs = shapedirs[nose]
+        # Ear and eye surface points (left, right): the coarse head fit of the full-body mode.
+        ids = vertex_ids["smplx"]
+        pairs = {"ears": (ids["lear"], ids["rear"]), "eyes": (ids["leye"], ids["reye"])}
+        self._pair_templates = {k: template[list(v)] for k, v in pairs.items()}
+        self._pair_shapedirs = {k: shapedirs[list(v)] for k, v in pairs.items()}
 
         self.parents = self.model.parents[: self.NUM_MODEL_JOINTS].detach().numpy().astype(int)
         self.names: List[str] = [f"joint_{i}" for i in range(self.NUM_MODEL_JOINTS)]
@@ -126,3 +131,5 @@ class SMPLXSkeleton:
         self.betas = coefficients
         self.rest_joints = self.joint_template + self.joint_shapedirs @ coefficients
         self.rest_nose = self._nose_template + self._nose_shapedirs @ coefficients
+        self.rest_ears = self._pair_templates["ears"] + self._pair_shapedirs["ears"] @ coefficients
+        self.rest_eyes = self._pair_templates["eyes"] + self._pair_shapedirs["eyes"] @ coefficients

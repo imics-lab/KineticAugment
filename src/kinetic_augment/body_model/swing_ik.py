@@ -82,6 +82,7 @@ def solve_swing_ik(
     skeleton,
     bones: Sequence[BoneSpec],
     global_orient: Optional[np.ndarray] = None,
+    initial: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """
     Fit local joint rotations so each bone points along its observed direction.
@@ -94,10 +95,14 @@ def solve_swing_ik(
         global_orient: optional (3,) axis-angle root rotation. Bones are solved
             relative to it, so supplying it changes the local rotations rather
             than being overwritten by them.
+        initial: optional (num_joints, 3) axis-angle starting rotations. Joints no
+            observed bone drives keep them (e.g. a spine set before the limbs), and
+            driven bones are solved below them. `global_orient`, when given, still
+            sets the root.
 
     Returns:
         (num_joints, 3) local rotations in axis-angle form. Joints with no bone,
-        and bones whose landmarks are undetected, are left at zero.
+        and bones whose landmarks are undetected, are left at zero (or at `initial`).
     """
     landmarks = np.asarray(landmarks, dtype=np.float64)
     needed = max(max(b[2], b[3]) for b in bones) + 1 if bones else 0
@@ -110,7 +115,13 @@ def solve_swing_ik(
     parents = np.asarray(skeleton.parents, dtype=int)
     num_joints = skeleton.num_joints
 
-    local = np.tile(np.eye(3), (num_joints, 1, 1))
+    if initial is None:
+        local = np.tile(np.eye(3), (num_joints, 1, 1))
+    else:
+        initial = np.asarray(initial, dtype=np.float64)
+        if initial.shape != (num_joints, 3):
+            raise ValueError(f"initial must be ({num_joints}, 3), got {initial.shape}")
+        local = Rotation.from_rotvec(initial).as_matrix()
     if global_orient is not None:
         local[0] = Rotation.from_rotvec(np.asarray(global_orient, dtype=np.float64)).as_matrix()
 
