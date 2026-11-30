@@ -49,6 +49,9 @@ Run with `pytest tests/` from the repo root.
 | `test_generation_calibration.py` | Tests limit calibration on synthetic fits (band and margin, own-data false positives, short clips, sparse joints) |
 | `test_generation_checks.py` | Tests limits YAML round trip and the per-frame checks (angle, bend, speed, accel, missing hand, residual) |
 | `test_generation_diffusion.py` | Tests the next-frame diffusion model (windows and masks, normaliser, schedule, loss decreasing, seeded generator proposals, save/load) on synthetic data |
+| `test_generation_chunk_diffusion.py` | Tests the chunk diffusion generator on synthetic data: fixed bone lengths, presence hysteresis, guidance hook, decode refs, eval-mode sampling, save/load |
+| `test_generation_plausibility.py` | Tests the plausibility energy and its calibration (zero on smooth real-like motion, positive and differentiable for jumps) |
+| `test_generation_skeleton_tree.py` | Tests the body and hand kinematic trees and direction <-> landmark round trips (numpy and torch) |
 | `test_generation_fitting.py` | Tests the per-frame SMPL-X fitter (clip fit, batching, missing shoulder, rotation round trip) and SMPL-X bone axes |
 | `test_generation_fixers.py` | Tests Fixer A (angle clamp, error reduction, clean-frame passthrough, speed cap) and the Phase 2 stubs |
 | `test_generation_standin.py` | Tests the stand-in generator (damage rate, clean passthrough, angle detection, bone stretch, seed reproducibility) |
