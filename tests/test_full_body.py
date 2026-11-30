@@ -129,6 +129,32 @@ def test_full_fit_falls_back_when_a_hip_is_unreliable(skeleton):
     assert not full.placed[23:33].any()
 
 
+def test_pelvis_rotation_refuses_chord_along_hip_axis(skeleton):
+    """Shoulders 4 deg off the hip axis leave no tilt to measure: fall back to arms mode."""
+    from kinetic_augment.body_model.converter import fit_body
+    from kinetic_augment.body_model.full_body import pelvis_rotation
+
+    landmarks, validity = landmarks_from(skeleton, bent_pose(skeleton))
+    hips = 0.5 * (landmarks[23] + landmarks[24])
+    axis = (landmarks[24] - landmarks[23]) / np.linalg.norm(landmarks[24] - landmarks[23])
+    across = np.cross(axis, [0.0, 0.0, 1.0])
+    across /= np.linalg.norm(across)
+    chord = 0.5 * (np.cos(np.radians(4)) * axis + np.sin(np.radians(4)) * across)
+    shift = hips + chord - 0.5 * (landmarks[11] + landmarks[12])
+    landmarks[[11, 12, 13, 14, 15, 16]] += shift
+    assert pelvis_rotation(landmarks, validity, skeleton) is None
+    assert fit_body(landmarks, validity, skeleton, body="full").fallback
+
+
+def test_pelvis_rotation_reports_non_convergence(skeleton, monkeypatch):
+    from kinetic_augment.body_model import full_body
+
+    landmarks, validity = landmarks_from(skeleton, bent_pose(skeleton))
+    assert full_body.pelvis_rotation(landmarks, validity, skeleton) is not None
+    monkeypatch.setattr(full_body, "PELVIS_TILT_MAX_ITER", 1)
+    assert full_body.pelvis_rotation(landmarks, validity, skeleton) is None
+
+
 def test_unobserved_leg_stays_at_rest_and_unplaced(skeleton):
     from kinetic_augment.body_model.converter import fit_body
 

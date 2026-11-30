@@ -66,6 +66,10 @@ SPINE_SHARES = (1 / 3, 1 / 3, 1 / 3)
 # Bounds on the pelvis-tilt refinement in `pelvis_rotation`.
 PELVIS_TILT_MAX_ITER = 50
 PELVIS_TILT_TOL = 1e-10  # radians
+# The tilt about the hip axis is read from the chord's part across that axis. Below this sine of the
+# chord-to-axis angle (about 11.5 deg) the tilt is not measurable and the pelvis frame is refused.
+# The ETRI sample clips stay above 0.8.
+PELVIS_CHORD_MIN_SIN = 0.2
 
 # Landmark pairs that fix the head's rotation about the nose: ears first, then eyes. Each entry is
 # (left MediaPipe index, right MediaPipe index, skeleton attribute holding the rest points).
@@ -104,7 +108,10 @@ def _chord(points: np.ndarray, left_hip: int, right_hip: int, left_sh: int, righ
 
 def pelvis_rotation(landmarks: np.ndarray, usable: np.ndarray, skeleton) -> Optional[np.ndarray]:
     """
-    Root rotation from the pelvis: (3, 3), or None when either hip (or shoulder) is unusable.
+    Root rotation from the pelvis: (3, 3), or None when either hip (or shoulder) is unusable,
+    when the hip-centre -> shoulder-midpoint chord runs within `PELVIS_CHORD_MIN_SIN` of the hip
+    axis (no tilt to measure), or when the tilt refinement does not converge. None makes
+    `fit_full_body` fall back to arms mode, which `BodyFit.fallback` records.
 
     The hip axis fixes two degrees of freedom. The third, the pelvis tilt about that axis, comes
     from the hip-centre -> shoulder-midpoint chord, matched *after* the spine split.
@@ -142,7 +149,10 @@ def pelvis_rotation(landmarks: np.ndarray, usable: np.ndarray, skeleton) -> Opti
     axis = landmarks[RIGHT_HIP_MP] - landmarks[LEFT_HIP_MP]
     axis = axis / np.linalg.norm(axis)
     observed = _chord(landmarks, LEFT_HIP_MP, RIGHT_HIP_MP, LEFT_SHOULDER_MP, RIGHT_SHOULDER_MP)
+    length = np.linalg.norm(observed)
     observed = observed - axis * axis.dot(observed)
+    if np.linalg.norm(observed) <= PELVIS_CHORD_MIN_SIN * length:
+        return None
 
     rotations = np.zeros((skeleton.num_joints, 3))
     for _ in range(PELVIS_TILT_MAX_ITER):
@@ -156,8 +166,8 @@ def pelvis_rotation(landmarks: np.ndarray, usable: np.ndarray, skeleton) -> Opti
         step = np.arctan2(axis.dot(np.cross(chord, observed)), chord.dot(observed))
         pelvis = Rotation.from_rotvec(axis * step).as_matrix() @ pelvis
         if abs(step) < PELVIS_TILT_TOL:
-            break
-    return pelvis
+            return pelvis
+    return None
 
 
 def spine_rotations(pelvis: np.ndarray, upper: np.ndarray) -> np.ndarray:
@@ -257,7 +267,8 @@ def fit_full_body(landmarks: np.ndarray, validity: np.ndarray, skeleton) -> Body
     Fit SMPL-X to one frame of world-coordinate landmarks with a pelvis root, spine and legs.
 
     Same arguments and shoulder requirement as `converter.fit_body`. Falls back to the arms-mode
-    fit (`fallback=True`, legs and hips not placed) when either hip is unusable.
+    fit (`fallback=True`, legs and hips not placed) when either hip is unusable or the pelvis
+    tilt cannot be measured (`pelvis_rotation`).
     """
     landmarks = np.asarray(landmarks, dtype=np.float64)
     usable = np.asarray(validity, dtype=bool) & np.isfinite(landmarks).all(axis=1)
