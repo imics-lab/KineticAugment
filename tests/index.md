@@ -8,6 +8,7 @@ Run with `pytest tests/` from the repo root.
 | `arms_golden.py` | Computes the arms-mode golden arrays; `python -m tests.arms_golden --write` regenerates the fixture |
 | `test_arms_mode_golden.py` | Guards the arms-only path against the golden fixture (numpy-only part runs without models) |
 | `fixtures/` | Generated golden data files (see `fixtures/index.md`) |
+| `test_etri_labels_js.py` | Checks the labels file written by the ETRI viewer's `labels.js` loads with `load_labels` (skips without node) |
 | `test_alignment.py` | Tests least-squares similarity alignment between coordinate spaces |
 | `test_assembly.py` | Tests assembling one SMPL-X pose from the body, hand and head fits: palm alignment, layout, mesh joints |
 | `test_body_model.py` | Joint mapping, `SMPLXWrapper` (skipped without torch/models; joint counts, deprecated `num_joints`), `SMPLXParamsContainer` |

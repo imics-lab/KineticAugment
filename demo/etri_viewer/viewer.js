@@ -31,6 +31,10 @@ const els = {
   crop: $("crop"), status: $("status"), video: $("video"), ds: $("ds"),
   showH23: $("show-h23"), h23List: $("h23-list"),
   showReadback: $("show-readback"), contactList: $("contact-list"),
+  labelMode: $("label-mode"), labelPanel: $("label-panel"), labelHand: $("label-hand"),
+  labelKind: $("label-kind"), labelMark: $("label-mark"), labelSave: $("label-save"),
+  labelLoad: $("label-load"), labelStatus: $("label-status"), labelList: $("label-list"),
+  labelFile: $("label-file"),
 };
 const lctx = els.left.getContext("2d");
 const rctx = els.right.getContext("2d");
@@ -47,6 +51,7 @@ let entry = null;      // index entry for the current clip
 let frame = 0;
 let cropRect = null;   // {x, y, w, h} in source pixels
 let playing = false;
+const labelStates = {};  // clip id -> EtriLabels state, kept while the page is open
 
 // ---------- geometry ----------
 
@@ -253,7 +258,8 @@ function drawKinect(ctx) {
 function drawTimeline() {
   const c = els.timeline;
   const dpr = window.devicePixelRatio || 1;
-  const nRows = 4 + (clip.hands23 ? 3 : 0) + (clip.readback ? 2 : 0);
+  const showLabels = els.labelMode.checked || labels().windows.length > 0;
+  const nRows = 4 + (clip.hands23 ? 3 : 0) + (clip.readback ? 2 : 0) + (showLabels ? 2 : 0);
   c.style.height = `${nRows * 16}px`;
   const w = c.clientWidth, h = c.clientHeight;
   if (c.width !== w * dpr || c.height !== h * dpr) { c.width = w * dpr; c.height = h * dpr; }
@@ -275,6 +281,7 @@ function drawTimeline() {
   if (clip.readback) {
     rows.push(["contact L", null, col.left], ["contact R", null, col.right]);
   }
+  if (showLabels) rows.push(["label L", "label", col.left], ["label R", "label", col.right]);
   const labelW = ROW_LABEL_W, rowH = h / rows.length;
   const n = clip.n_frames, bw = (w - labelW) / n;
   tctx.font = "11px -apple-system, sans-serif";
@@ -283,6 +290,25 @@ function drawTimeline() {
     const y = r * rowH;
     tctx.fillStyle = css("--muted");
     tctx.fillText(name, 2, y + rowH / 2);
+    if (get === "label") {  // hand-labelled windows, outlined so they read apart from the rule's
+      const side = name.endsWith("L") ? "left" : "right";
+      tctx.fillStyle = col.miss;
+      tctx.fillRect(labelW, y + 2, n * bw, rowH - 4);
+      for (const win of labels().windows) {
+        if (win.hand !== side) continue;
+        const x = labelW + win.start * bw, ww = Math.max((win.end - win.start + 1) * bw, 1);
+        tctx.fillStyle = col[win.kind] || col.mid;
+        tctx.fillRect(x, y + 2, ww, rowH - 4);
+        tctx.strokeStyle = css("--ink"); tctx.lineWidth = 1.5;
+        tctx.strokeRect(x, y + 2, ww, rowH - 4);
+      }
+      const p = labels().pending;
+      if (p && p.hand === side) {
+        tctx.fillStyle = css("--ink");
+        tctx.fillRect(labelW + p.frame * bw, y + 1, Math.max(bw, 2), rowH - 2);
+      }
+      return;
+    }
     if (!get) {  // contact row: one bar per window, coloured by kind
       const side = name.endsWith("L") ? "left" : "right";
       tctx.fillStyle = col.miss;
@@ -332,6 +358,7 @@ function render() {
     : clip.hands23.frames[frame] === null ? "Hands23: frame not processed"
     : "Hands23: " + (h23.length ? h23.map((h) => `${h.side} hand ${h.score} (${h.contact}, ${h.grasp}` +
       `${h.obj_box ? `, ${h.touch} object ${h.obj_score}` : ""})`).join(" · ") : "no hands found");
+  renderLabelPanel();
   drawTimeline();
   els.scrub.value = frame;
   els.frameLabel.textContent = `frame ${frame} / ${clip.n_frames - 1} · ${(frame / clip.fps).toFixed(2)} s`;
@@ -340,6 +367,63 @@ function render() {
   els.status.textContent =
     `pose ${mark(f.pose)}${f.pose ? ` (mean visibility ${vis.toFixed(2)})` : ""} · ` +
     `left hand ${mark(f.left)} · right hand ${mark(f.right)} · face ${mark(f.face)}`;
+}
+
+// ---------- contact labelling ----------
+
+function labels() {
+  if (!labelStates[entry.id]) {
+    labelStates[entry.id] = EtriLabels.create(entry.id, clip.n_frames, clip.fps);
+  }
+  return labelStates[entry.id];
+}
+
+function renderLabelPanel() {
+  els.labelPanel.hidden = !els.labelMode.checked;
+  if (!els.labelMode.checked) return;
+  const s = labels();
+  els.labelFile.textContent = `${entry.id}_contact_labels.json`;
+  els.labelStatus.textContent = s.error ? `Not added: ${s.error}`
+    : s.pending ? `${s.pending.hand} ${s.pending.kind} opened at frame ${s.pending.frame}; mark the end`
+    : "Ready";
+  els.labelList.innerHTML = "";
+  s.windows.forEach((w, i) => {
+    const li = document.createElement("li");
+    li.textContent = `${w.hand} ${w.kind} ${w.start}-${w.end} `;
+    const b = document.createElement("button");
+    b.textContent = "Remove";
+    b.addEventListener("click", () => { labelStates[entry.id] = EtriLabels.remove(labels(), i); render(); });
+    li.appendChild(b);
+    els.labelList.appendChild(li);
+  });
+}
+
+function markLabel() {
+  labelStates[entry.id] = EtriLabels.mark(labels(), els.labelHand.value, els.labelKind.value, frame);
+  render();
+}
+
+function saveLabels() {
+  const text = JSON.stringify(EtriLabels.toJSON(labels()), null, 2) + "\n";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  a.download = `${entry.id}_contact_labels.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function loadLabels(file) {
+  try {
+    const loaded = EtriLabels.fromJSON(JSON.parse(await file.text()));
+    if (String(loaded.clip) !== String(entry.id) || loaded.nFrames !== clip.n_frames) {
+      throw new Error(`file is for clip ${loaded.clip} (${loaded.nFrames} frames), not clip ${entry.id}`);
+    }
+    labelStates[entry.id] = loaded;
+  } catch (err) {
+    labelStates[entry.id] = Object.assign({}, labels(), { error: String(err.message || err) });
+  }
+  els.labelLoad.value = "";
+  render();
 }
 
 // ---------- time sync ----------
@@ -448,6 +532,10 @@ els.rightMode.addEventListener("change", () => {
 for (const el of [els.overlay, els.showPose, els.showHands, els.showFace, els.crop, els.showH23, els.showReadback]) {
   el.addEventListener("change", render);
 }
+els.labelMode.addEventListener("change", render);
+els.labelMark.addEventListener("click", markLabel);
+els.labelSave.addEventListener("click", saveLabels);
+els.labelLoad.addEventListener("change", () => els.labelLoad.files[0] && loadLabels(els.labelLoad.files[0]));
 els.timeline.addEventListener("click", (ev) => {
   const r = els.timeline.getBoundingClientRect();
   const labelW = ROW_LABEL_W;
@@ -460,6 +548,12 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key === " ") { ev.preventDefault(); setPlaying(!playing); }
   else if (ev.key === "ArrowLeft") { setPlaying(false); seek(frame - 1); }
   else if (ev.key === "ArrowRight") { setPlaying(false); seek(frame + 1); }
+  else if (els.labelMode.checked && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+    const k = ev.key.toLowerCase();
+    if (k === "l" || k === "r") { els.labelHand.value = k === "l" ? "left" : "right"; render(); }
+    else if (k === "o" || k === "b") { els.labelKind.value = k === "o" ? "object" : "body"; render(); }
+    else if (k === "m") markLabel();
+  }
 });
 window.addEventListener("resize", () => clip && drawTimeline());
 

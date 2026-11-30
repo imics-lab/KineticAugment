@@ -66,3 +66,7 @@ footer { margin-top: 10px; display: grid; gap: 8px; }
 #h23-list { flex-basis: 100%; }
 
 #video, #ds { display: none; }
+
+#label-controls { flex-wrap: wrap; }
+#label-list { margin: 4px 0; padding-left: 18px; }
+#label-list button { margin-left: 6px; }

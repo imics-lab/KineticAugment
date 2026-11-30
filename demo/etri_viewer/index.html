@@ -70,6 +70,22 @@
     <div class="toggles" id="contact-controls">
       <span id="contact-list" class="status"></span>
     </div>
+    <div class="toggles" id="label-controls">
+      <label><input type="checkbox" id="label-mode"> Label contacts</label>
+      <div id="label-panel" hidden>
+        <label>Hand <select id="label-hand"><option value="left">left (L)</option><option value="right">right (R)</option></select></label>
+        <label>Kind <select id="label-kind"><option value="object">object (O)</option><option value="body">body (B)</option></select></label>
+        <button id="label-mark" title="Mark the current frame as a start or end (M)">Mark frame (M)</button>
+        <button id="label-save">Save labels</button>
+        <label class="file">Load labels <input type="file" id="label-load" accept=".json,application/json"></label>
+        <span id="label-status" class="status"></span>
+        <ul id="label-list"></ul>
+        <p class="status">Press M once at the start and once at the end of a contact (the end frame is included).
+          Save labels downloads <code id="label-file"></code>; put it in
+          <code>data/etri_activity3d/contact_labels/</code>, then re-run
+          <code>python scripts/run_etri_round_trip.py</code> so the report compares the rule windows with it.</p>
+      </div>
+    </div>
     <p class="legend">
       <span class="sw sw-left"></span> person's left
       <span class="sw sw-right"></span> person's right
@@ -84,6 +100,7 @@
 
   <video id="video" muted playsinline preload="auto"></video>
   <video id="ds" muted playsinline preload="auto"></video>
+  <script src="labels.js"></script>
   <script src="viewer.js"></script>
 </body>
 </html>
