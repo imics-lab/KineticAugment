@@ -23,4 +23,5 @@
 | `tier1.py` | Tier 1 augmentations (Augmentation_Grounding.md §3: mirror, view, duration, arm joints, scale, uncentre) with a weak-perspective camera that keeps the hands in frame; not in the registry or `Pipeline` |
 | `report.py` | `measure(base, aug, aligned)`: wrist movement, bone-length change, wrist jitter ratio, face rigidity, closest hand-to-face distance and in-frame share for one augmented run |
 | `contact.py` | Hands23 contact track per anatomical hand (side matching by nearest pose wrist), contact windows (hysteresis rule, body cross-check confidence), and comparison with hand-labelled windows; data only, nothing enforces contact |
+| `etri.py` | ETRI-Activity3D full-body round trip: loader, `build_etri_clip` (contact windows and per-frame camera attached), per-group read-back errors, `<n>_full.npz` cache and the full-vs-arms report |
 | `index.md` | This index |

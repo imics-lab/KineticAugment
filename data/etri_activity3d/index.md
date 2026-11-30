@@ -12,6 +12,9 @@ here except this file is committed.
 | `raw/sample/dataset_stats.xlsx` | Dataset statistics sheet from the zip (Korean; renamed from `데이터셋통계(ETRI_행동인식).xlsx`) |
 | `landmarks/` | `<n>_RGB_hands.npz` (`scripts/extract_hand_landmarks.py`'s `extract_all`) and `<n>_RGB_face.npz` (`scripts/extract_face_landmarks.py --output-dir`) for the four clips |
 | `hands23/` | `<n>_RGB_hands23.json`: per-frame Hands23 hands (box, side, contact, grasp) and held-object boxes from `scripts/run_hands23.py` |
+| `cache/` | `<n>_full.npz` full-body round-trip results from `scripts/run_etri_round_trip.py` (generated, not committed) |
+| `report/` | `round_trip_report.md` and `.json` from the same script (generated, not committed) |
+| `contact_labels/` | Hand-labelled contact windows `<n>_contact_labels.json` (owner-made, not committed) |
 | `index.md` | This index |
 
 Sample check (2026-11-25): pose found on 100% of frames in all four clips; hands found in two clips only

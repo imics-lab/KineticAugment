@@ -27,6 +27,8 @@ divide by shoulder width, so augmentations are judged in that output format. See
      `docs/Augmentation_Ranges.md`.
    - Augmentation Lab: `lab/` (`kinetic-lab` server and web page, `scripts/build_lab_share.py` for the
      offline zip). See `docs/augmentation-lab.md`.
+   - ETRI full-body round trip (opt-in `body_mode="full"`): `augmentations/etri.py` and
+     `scripts/run_etri_round_trip.py` (cache and per-group report under `data/etri_activity3d/`).
    - Scripts: `scripts/` (not `scripts/legacy/`); viewer: `demo/round_trip/`; research log: `docs/V1_*`.
 2. **Registry library API.** `pipeline/` (`Pipeline.from_preset` / `from_yaml`, `AugmentationChain`,
    datasets), `augmentations/{base,extrinsic,intrinsic,temporal}.py`, `constraints/`, `evaluation/`,
