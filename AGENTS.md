@@ -167,5 +167,6 @@ Augmentation Lab: `kinetic-lab` starts a local web page for comparing augmentati
 - [`src/kinetic_augment/pipeline/index.md`](src/kinetic_augment/pipeline/index.md)
 - [`src/kinetic_augment/utils/index.md`](src/kinetic_augment/utils/index.md)
 - [`tests/index.md`](tests/index.md)
+- [`tests/fixtures/index.md`](tests/fixtures/index.md)
 - [`tests/js/index.md`](tests/js/index.md)
 - [`tests/js/fixtures/index.md`](tests/js/fixtures/index.md)
