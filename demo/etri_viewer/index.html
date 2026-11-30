@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ETRI Landmark Viewer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>ETRI landmark viewer</h1>
+    <label>Clip <select id="clip"></select></label>
+    <div id="coverage" class="chips"></div>
+  </header>
+
+  <main>
+    <section class="panel">
+      <div class="panel-head">
+        <span>Original video</span>
+        <label><input type="checkbox" id="overlay"> Overlay landmarks</label>
+      </div>
+      <canvas id="left"></canvas>
+    </section>
+    <section class="panel">
+      <div class="panel-head">
+        <span id="right-title">Extracted landmarks</span>
+        <label>Show
+          <select id="right-mode">
+            <option value="landmarks">MediaPipe landmarks</option>
+            <option value="kinect">Kinect depth/skeleton render</option>
+          </select>
+        </label>
+      </div>
+      <canvas id="right"></canvas>
+    </section>
+  </main>
+
+  <div class="timeline">
+    <canvas id="timeline"></canvas>
+  </div>
+
+  <footer>
+    <div class="transport">
+      <button id="prev" title="Previous frame (←)">◀︎</button>
+      <button id="play" title="Play / pause (space)">Play</button>
+      <button id="next" title="Next frame (→)">▶︎</button>
+      <input type="range" id="scrub" min="0" value="0" step="1">
+      <span id="frame-label">frame 0 / 0</span>
+      <label>Speed
+        <select id="speed">
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+        </select>
+      </label>
+    </div>
+    <div class="toggles">
+      <label><input type="checkbox" id="show-pose" checked> Pose</label>
+      <label><input type="checkbox" id="show-hands" checked> Hands</label>
+      <label><input type="checkbox" id="show-face" checked> Face</label>
+      <label><input type="checkbox" id="crop" checked> Follow person</label>
+      <span id="status" class="status"></span>
+    </div>
+    <div class="toggles" id="hands23-controls">
+      <label><input type="checkbox" id="show-h23" checked> Hands23 hands and held objects</label>
+      <span id="h23-list" class="status"></span>
+    </div>
+    <p class="legend">
+      <span class="sw sw-left"></span> person's left
+      <span class="sw sw-right"></span> person's right
+      <span class="sw sw-mid"></span> centre / face
+      <span class="sw sw-h23"></span> Hands23 held object (line to its hand; dashed = second object)
+      · Kinect render has its own frame rate and length, so it is aligned by fraction of clip, not frame-exact.
+    </p>
+  </footer>
+
+  <video id="video" muted playsinline preload="auto"></video>
+  <video id="ds" muted playsinline preload="auto"></video>
+  <script src="viewer.js"></script>
+</body>
+</html>

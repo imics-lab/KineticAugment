@@ -17,6 +17,7 @@
 | `demo/` | Round-trip and augmentation web viewer |
 | `docs/` | Concepts, research logs, evidence notes, Augmentation Lab guide; `legacy/` for outdated docs |
 | `examples/` | Usage examples |
+| `external/` | Third-party Hands23 + Detectron2 checkout (git-ignored except its index; setup in `external/index.md`) |
 | `models/` | Model weights location (gitignored weights) and setup notes |
 | `scripts/` | Extraction, evaluation, rendering, lab share and model-setup scripts; `legacy/` for deprecated ones |
 | `src/` | The `kinetic_augment` Python package |
