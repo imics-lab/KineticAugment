@@ -47,6 +47,7 @@ Run with `pytest tests/` from the repo root.
 | `test_tier1.py` | Tests the Tier 1 augmentations: sampling ranges, transforms, re-timing, the camera fit and the hands-in-frame limit |
 | `test_head_converter.py` | Tests head occlusion and robust head rotation |
 | `test_head_placement.py` | Tests the 11-point neck fit: synthetic recovery of the head joint under 1 mm with the head rotation reproduced exactly |
+| `test_full_body.py` | Tests the opt-in full-body fit: pelvis root with tilt refinement, spine split, leg swing IK, hip fallback |
 | `test_face_regions.py` | Tests vertex normals, full labelling of the head surface, and anchor points landing in their ASL-LEX regions |
 | `test_hand_face_geometry.py` | Tests exact closest-point-on-triangle, signed distance (forehead), and unposed-hand NaN and contact rules |
 | `test_generation_angles.py` | Tests swing/twist decomposition, round trip near pi and bone axes |

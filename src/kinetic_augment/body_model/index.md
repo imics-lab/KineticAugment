@@ -5,11 +5,12 @@ V1 to V1.3 MediaPipe <-> SMPL-X stack. (The old image-space converters moved to 
 | File | Description |
 |---|---|
 | `__init__.py` | Exports the V1 API; lazy getters for `SMPLXWrapper` and the legacy converters |
-| `converter.py` | V1 body converter: `fit_body` / `reconstruct_body` between world landmarks and SMPL-X parameters |
+| `converter.py` | V1 body converter: `fit_body` / `reconstruct_body` between world landmarks and SMPL-X parameters (arms mode; full mode via `full_body.py`) |
+| `full_body.py` | Opt-in whole-body fit (`fit_body(..., body="full")`): pelvis root, spine split over joints 3/6/9, leg and foot swing IK |
 | `skeleton.py` | Rest-pose joints, parent trees, and SMPL-X's linear shape space for fitting |
 | `shape.py` | Fits one plausible SMPL-X body shape (betas) per clip by minimising the round-trip error |
 | `kinematics.py` | Composes local joint rotations down the chain into world joint positions |
-| `swing_ik.py` | Solves SMPL-X joint rotations analytically from observed bone directions |
+| `swing_ik.py` | Solves SMPL-X joint rotations analytically from observed bone directions (optionally below given initial rotations) |
 | `alignment.py` | Similarity (Umeyama) alignment between coordinate spaces for comparing poses |
 | `assembly.py` | Poses one SMPL-X body from the body, hand and head fits |
 | `hand_model.py` | Evaluates MediaPipe's 21 hand landmarks on MANO or SMPL-X (joints plus fingertip vertices) |

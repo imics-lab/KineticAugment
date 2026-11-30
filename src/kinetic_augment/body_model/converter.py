@@ -75,6 +75,11 @@ class BodyFit:
     the torso (so the mesh is not in a T-pose); reconstruction reports such
     landmarks as missing rather than inventing them. None means every modelled
     landmark was placed.
+
+    `body` is the fit mode (`"arms"` or `"full"`, see `fit_body`); in full mode
+    reconstruction reads the hips, knees and ankles too. `fallback` marks a full-mode
+    fit that fell back to the arms-mode fit because a hip was unusable. `coarse`
+    ((33,) bool or None) marks landmarks placed only coarsely; filled by callers.
     """
 
     body_pose: np.ndarray
@@ -82,6 +87,9 @@ class BodyFit:
     transl: np.ndarray
     betas: np.ndarray = field(default_factory=lambda: np.zeros(NUM_BETAS))
     placed: Optional[np.ndarray] = None
+    body: str = "arms"
+    coarse: Optional[np.ndarray] = None
+    fallback: bool = False
 
 
 def _unit(v: np.ndarray) -> Optional[np.ndarray]:
@@ -207,9 +215,13 @@ def _hang_unplaced_bones(rotations: np.ndarray, skeleton, placed: np.ndarray) ->
     return Rotation.from_matrix(local).as_rotvec()
 
 
-def fit_body(landmarks: np.ndarray, validity: np.ndarray, skeleton) -> BodyFit:
+def fit_body(landmarks: np.ndarray, validity: np.ndarray, skeleton, body: str = "arms") -> BodyFit:
     """
     Fit SMPL-X parameters to one frame of world-coordinate body landmarks.
+
+    `body="arms"` (the default) fits the arms on a shoulder-rooted torso, as
+    described above. `body="full"` fits the whole body from a pelvis root
+    (`full_body.fit_full_body`).
 
     Args:
         landmarks: (33, 3) MediaPipe world landmarks, metres.
@@ -217,11 +229,20 @@ def fit_body(landmarks: np.ndarray, validity: np.ndarray, skeleton) -> BodyFit:
             visibility. Invalid landmarks never influence the fit.
         skeleton: SMPL-X skeleton source exposing `rest_nose`, in the body shape
             to fit; its `betas` are recorded in the result. See `fit_shape`.
+        body: `"arms"` or `"full"`.
 
     Raises:
         ValueError: either shoulder is invalid. The shoulders anchor the torso
-            frame; without both, the root rotation is undefined.
+            frame; without both, the root rotation is undefined. Also raised for
+            an unknown `body` mode.
     """
+    if body == "full":
+        from kinetic_augment.body_model.full_body import fit_full_body  # avoids an import cycle
+
+        return fit_full_body(landmarks, validity, skeleton)
+    if body != "arms":
+        raise ValueError(f"unknown body mode {body!r}; expected 'arms' or 'full'")
+
     landmarks = np.asarray(landmarks, dtype=np.float64)
     usable = np.asarray(validity, dtype=bool) & np.isfinite(landmarks).all(axis=1)
 
@@ -270,7 +291,7 @@ def reconstruct_body(fit: BodyFit, skeleton) -> np.ndarray:
 
     `skeleton` supplies the body model; the body shape comes from `fit.betas`.
 
-    Returns (33, 3). Landmarks outside V1's model, and modelled landmarks the fit
+    Returns (33, 3). Landmarks outside the fit mode's correspondence, and modelled landmarks the fit
     could not place (`fit.placed`), are NaN rather than invented.
     """
     body = _in_shape(skeleton, fit.betas)
@@ -280,8 +301,14 @@ def reconstruct_body(fit: BodyFit, skeleton) -> np.ndarray:
 
     joints = forward_kinematics(rotations, body) + np.asarray(fit.transl)
 
+    correspondence = ARM_CORRESPONDENCE
+    if fit.body == "full":
+        from kinetic_augment.body_model.full_body import FULL_CORRESPONDENCE
+
+        correspondence = FULL_CORRESPONDENCE
+
     out = np.full((NUM_POSE_LANDMARKS, 3), np.nan)
-    for smplx_idx, mp_idx in ARM_CORRESPONDENCE:
+    for smplx_idx, mp_idx in correspondence:
         out[mp_idx] = joints[smplx_idx]
     if fit.placed is not None:
         out[~np.asarray(fit.placed, dtype=bool)] = np.nan

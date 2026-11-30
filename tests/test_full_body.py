@@ -1,0 +1,170 @@
+"""
+Tests for the opt-in full-body fit (`fit_body(..., body="full")`).
+
+Landmarks are posed from SMPL-X itself, as `tests/test_converter.py` does, extended to the hips,
+knees, ankles and feet, so an exact fit is known to exist.
+"""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from tests.hand_assets import MODEL_DIR, requires_smplx
+
+pytestmark = requires_smplx
+
+NOSE_MP = 0
+HEAD_JOINT = 15
+# (SMPL-X joint, MediaPipe landmark) beyond the arm correspondence; the feet map to 31/32.
+LEG_POINTS = [(1, 23), (2, 24), (4, 25), (5, 26), (7, 27), (8, 28), (10, 31), (11, 32)]
+
+
+@pytest.fixture(scope="module")
+def skeleton():
+    from kinetic_augment.body_model.skeleton import SMPLXSkeleton
+
+    return SMPLXSkeleton(model_path=MODEL_DIR)
+
+
+def rotvec(degrees_xyz):
+    return np.radians(np.asarray(degrees_xyz, dtype=float))
+
+
+def landmarks_from(skeleton, rotations, offset=(0.0, 0.0, 0.0)):
+    """
+    Pose SMPL-X and lay arms, nose, hips, legs and feet out as MediaPipe landmarks.
+
+    The nose is a point rigidly attached to the head joint, which matches the skinned vertex
+    while neck and head rotations are zero, as they are here.
+    """
+    from kinetic_augment.body_model.converter import ARM_CORRESPONDENCE
+    from kinetic_augment.body_model.kinematics import forward_kinematics
+
+    extended = SimpleNamespace(
+        rest_joints=np.vstack([skeleton.rest_joints, skeleton.rest_nose]),
+        parents=np.append(skeleton.parents, HEAD_JOINT),
+        num_joints=skeleton.num_joints + 1,
+    )
+    posed = forward_kinematics(np.vstack([rotations, np.zeros((1, 3))]), extended)
+    posed = posed + np.asarray(offset)
+
+    landmarks = np.full((33, 3), np.nan)
+    for smplx_idx, mp_idx in ARM_CORRESPONDENCE + LEG_POINTS:
+        landmarks[mp_idx] = posed[smplx_idx]
+    landmarks[NOSE_MP] = posed[-1]
+    return landmarks, np.isfinite(landmarks).all(axis=1)
+
+
+def bent_pose(skeleton):
+    """Root yaw 30 deg, a 20 deg forward bend split over spine 3/6/9, knees flexed 60 deg."""
+    rotations = np.zeros((skeleton.num_joints, 3))
+    rotations[0] = rotvec([0, 30, 0])
+    for joint in (3, 6, 9):
+        rotations[joint] = rotvec([20 / 3, 0, 0])
+    rotations[[4, 5]] = rotvec([60, 0, 0])
+    rotations[1] = rotvec([-30, 0, 5])
+    rotations[2] = rotvec([-20, 0, -5])
+    rotations[16] = rotvec([0, 0, -50])
+    rotations[17] = rotvec([10, 0, 45])
+    rotations[18] = rotvec([0, -70, 0])
+    rotations[19] = rotvec([0, 60, 0])
+    return rotations
+
+
+def test_spine_rotations_compose_to_relative_torso():
+    from kinetic_augment.body_model.full_body import spine_rotations
+
+    pelvis = Rotation.from_rotvec([0.1, 0.2, 0.0]).as_matrix()
+    upper = Rotation.from_rotvec([0.4, -0.1, 0.3]).as_matrix()
+    r = Rotation.from_rotvec(spine_rotations(pelvis, upper))
+    assert np.allclose((r[0] * r[1] * r[2]).as_matrix(), pelvis.T @ upper, atol=1e-9)
+
+
+def test_full_fit_recovers_bent_torso_and_legs(skeleton):
+    from kinetic_augment.body_model.converter import fit_body, reconstruct_body
+
+    landmarks, validity = landmarks_from(skeleton, bent_pose(skeleton), offset=(0.2, -0.1, 1.5))
+    fit = fit_body(landmarks, validity, skeleton, body="full")
+    recon = reconstruct_body(fit, skeleton)
+    rows = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
+    assert np.nanmax(np.linalg.norm(recon[rows] - landmarks[rows], axis=1)) < 1e-3
+    assert fit.body == "full" and not fit.fallback
+    assert fit.placed[rows].all()
+    assert not fit.placed[[29, 30]].any()  # heels are not fitted, so not observed
+
+
+@pytest.mark.parametrize(
+    "bend_axis, bend_deg",
+    [([1, 0, 0], 60.0), ([0, 0, 1], 30.0)],
+    ids=["forward_bend_60", "side_bend_30"],
+)
+def test_full_fit_places_arms_under_large_spine_bends(skeleton, bend_axis, bend_deg):
+    """The pelvis tilt is matched after the spine split; the plain chord rule misses by cm here."""
+    from kinetic_augment.body_model.converter import fit_body, reconstruct_body
+
+    rotations = bent_pose(skeleton)
+    for joint in (3, 6, 9):
+        rotations[joint] = rotvec(np.asarray(bend_axis, dtype=float) * bend_deg / 3)
+    landmarks, validity = landmarks_from(skeleton, rotations, offset=(0.1, 0.3, 2.0))
+    fit = fit_body(landmarks, validity, skeleton, body="full")
+    recon = reconstruct_body(fit, skeleton)
+    arms = [11, 12, 13, 14, 15, 16]
+    assert np.max(np.linalg.norm(recon[arms] - landmarks[arms], axis=1)) < 1e-3
+
+
+def test_full_fit_falls_back_when_a_hip_is_unreliable(skeleton):
+    from kinetic_augment.body_model.converter import fit_body
+
+    landmarks, validity = landmarks_from(skeleton, bent_pose(skeleton))
+    validity[24] = False
+    full = fit_body(landmarks, validity, skeleton, body="full")
+    arms = fit_body(landmarks, validity, skeleton)
+    assert full.fallback and full.body == "full"
+    arm_rows = slice(15 * 3, 21 * 3)  # joints 16-21 (neck/head become coarse in Task 3)
+    assert np.array_equal(full.body_pose[arm_rows], arms.body_pose[arm_rows])
+    assert np.array_equal(full.global_orient, arms.global_orient)
+    assert np.array_equal(full.transl, arms.transl)
+    assert not full.placed[23:33].any()
+
+
+def test_unobserved_leg_stays_at_rest_and_unplaced(skeleton):
+    from kinetic_augment.body_model.converter import fit_body
+
+    landmarks, validity = landmarks_from(skeleton, bent_pose(skeleton))
+    validity[[25, 27, 29, 31]] = False  # left knee and below
+    fit = fit_body(landmarks, validity, skeleton, body="full")
+    assert np.allclose(fit.body_pose.reshape(21, 3)[[0, 3, 6]], 0.0)  # joints 1, 4, 7
+    assert not fit.placed[[25, 27, 29, 31]].any() and fit.placed[23]
+    assert fit.placed[[26, 28, 32]].all()
+
+
+def test_unknown_body_mode_raises(skeleton):
+    from kinetic_augment.body_model.converter import fit_body
+
+    landmarks, validity = landmarks_from(skeleton, bent_pose(skeleton))
+    with pytest.raises(ValueError):
+        fit_body(landmarks, validity, skeleton, body="legs")
+
+
+def test_arms_mode_fit_is_unchanged_by_default(skeleton):
+    from kinetic_augment.body_model.converter import fit_body
+
+    landmarks, validity = landmarks_from(skeleton, bent_pose(skeleton))
+    fit = fit_body(landmarks, validity, skeleton)
+    assert fit.body == "arms" and not fit.fallback and fit.coarse is None
+
+
+def test_swing_ik_initial_rotations_are_kept_for_undriven_joints(skeleton):
+    from kinetic_augment.body_model.swing_ik import SMPLX_ARM_BONES, solve_swing_ik
+
+    landmarks, _ = landmarks_from(skeleton, bent_pose(skeleton))
+    initial = np.zeros((skeleton.num_joints, 3))
+    initial[[3, 6, 9]] = rotvec([7, 0, 0])
+    out = solve_swing_ik(landmarks, skeleton, SMPLX_ARM_BONES, initial=initial)
+    assert np.allclose(out[[3, 6, 9]], initial[[3, 6, 9]])
+    assert np.array_equal(
+        solve_swing_ik(landmarks, skeleton, SMPLX_ARM_BONES),
+        solve_swing_ik(landmarks, skeleton, SMPLX_ARM_BONES, initial=None),
+    )
