@@ -145,6 +145,10 @@ class Uncentre(ClipAugmentation):
     `apply` builds the clip's current outputs, projects the fitted hands' 21 points and pose
     wrists 15 and 16, picks the shift from `tier1.uncentre_shift` and converts it to a world
     translation with the clip's camera. The image shift is written to `draw["image_shift"]`.
+
+    The image shift is the one at the camera's reference (median) scale. With a per-frame
+    `frame_scale`, frame t moves by `image_shift * frame_scale[t]`, and the shift is bounded so
+    hands stay in frame and within `limit` on every frame.
     """
 
     key = "uncentre"
@@ -167,7 +171,7 @@ class Uncentre(ClipAugmentation):
         uv = np.concatenate(
             [hands.reshape(len(hands), 42, 2), outputs.pose_image[:, list(WRIST_MP), :]], axis=1
         )
-        shift = tier1.uncentre_shift(uv, draw["u"], limit)
+        shift = tier1.uncentre_shift(uv, draw["u"], limit, target.camera.frame_scale)
         draw["image_shift"] = [float(shift[0]), float(shift[1])]
         offset = target.camera.world_shift(shift)
         if not offset.any():

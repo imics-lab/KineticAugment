@@ -225,7 +225,7 @@ def select_frames(clip: ClipData, keep: np.ndarray) -> ClipData:
     index = np.flatnonzero(keep) if keep.dtype == bool else keep.astype(int)
     camera = clip.camera
     if camera is not None:
-        camera = WeakCamera(camera.scale, np.asarray(camera.offset)[index], camera.residual)
+        camera = camera.take(index)
     return clip.replace(
         rotations=clip.rotations[index],
         transl=clip.transl[index],
