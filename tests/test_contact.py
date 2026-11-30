@@ -87,6 +87,16 @@ def test_long_unknown_run_closes_but_short_one_is_filled():
     assert len(contact_windows(long, _still(22), FAR_NOSE(22), 30)) == 2
 
 
+def test_mixed_none_and_unknown_gap_closes_the_window():
+    # Neither run is long on its own; both rules count from the last contact frame.
+    t = _track("ooo" + "nu" * 6 + "ooo")
+    ws = contact_windows(t, _still(18), FAR_NOSE(18), 30)
+    assert [(w.start, w.end) for w in ws] == [(0, 2), (15, 17)]
+    # Fewer than CLOSE_FRAMES NONE frames in a short mixed gap still fills it.
+    t = _track("ooo" + "nuun" + "ooo")
+    assert len(contact_windows(t, _still(10), FAR_NOSE(10), 30)) == 1
+
+
 def test_single_frame_and_two_frame_blips_never_open():
     t = _track("nnonnnnoonnnnn")
     assert contact_windows(t, _still(14), FAR_NOSE(14), 30) == ()

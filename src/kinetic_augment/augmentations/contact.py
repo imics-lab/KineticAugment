@@ -7,7 +7,8 @@ Data only: nothing enforces contact yet. Conventions used here and by the report
 - Boxes are normalised full-frame ``[x0, y0, x1, y1]`` in source-image coordinates (as in the
   Hands23 JSON). Pixel distances (``wrist_gap``) use the image width and height.
 - Side index 0 is the anatomical left hand, 1 the right (MediaPipe pose landmarks 15 and 16).
-- Labels file: ``<clip id>_contact_labels.json`` (see :func:`labels_filename`), written by the viewer::
+- Labels file: ``<clip id>_contact_labels.json`` (see :func:`labels_filename`), written by the
+  viewer::
 
       {"clip": "1", "n_frames": 143, "fps": 29.97,
        "windows": [{"hand": "left", "kind": "object", "start": 10, "end": 40}]}
@@ -37,8 +38,8 @@ HANDS = ("left", "right")
 
 WRIST_BOX_MAX_GAP = 0.5  # wrist to Hands23 box, in box diagonals; beyond it the frame is UNKNOWN
 OPEN_FRAMES = 3  # consecutive contact frames that open a window
-CLOSE_FRAMES = 5  # consecutive NONE frames that close it
-MAX_UNKNOWN_FRAMES = 15  # more consecutive UNKNOWN frames than this close it
+CLOSE_FRAMES = 5  # NONE frames since the last contact frame that close it
+MAX_UNKNOWN_FRAMES = 15  # a gap since the last contact frame longer than this closes it
 STILL_SPEED_M_S = 0.15  # median wrist speed below this during an object window: held still
 NEAR_HEAD_M = 0.25  # wrist-to-nose distance counted as near the head
 CROSS_CHECK_STEP = 0.15  # confidence change from the body cross-check
@@ -287,23 +288,23 @@ def _runs(kinds: np.ndarray) -> List[Tuple[int, int]]:
     opened = None
     last = -1
     run = 0
-    none_run = unk_run = 0
+    none_run = 0  # NONE frames since the last contact frame
     for t in range(n):
         if opened is None:
             run = run + 1 if contact[t] else 0
             if run == OPEN_FRAMES:
                 opened = t - OPEN_FRAMES + 1
                 last = t
-                none_run = unk_run = 0
+                none_run = 0
             continue
         if contact[t]:
             last = t
-            none_run = unk_run = 0
-        elif kinds[t] == NONE:
-            none_run, unk_run = none_run + 1, 0
-        else:
-            none_run, unk_run = 0, unk_run + 1
-        if none_run >= CLOSE_FRAMES or unk_run > MAX_UNKNOWN_FRAMES:
+            none_run = 0
+            continue
+        if kinds[t] == NONE:
+            none_run += 1
+        # Both rules count from the last contact frame, so NONE/UNKNOWN flicker cannot hold it open.
+        if none_run >= CLOSE_FRAMES or t - last > MAX_UNKNOWN_FRAMES:
             out.append((opened, last))
             opened, run = None, 0
     if opened is not None:
