@@ -9,6 +9,8 @@ Run with `pytest tests/` from the repo root.
 | `test_assembly.py` | Tests assembling one SMPL-X pose from the body, hand and head fits: palm alignment, layout, mesh joints |
 | `test_body_model.py` | Joint mapping, `SMPLXWrapper` (skipped without torch/models; joint counts, deprecated `num_joints`), `SMPLXParamsContainer` |
 | `test_legacy_converters.py` | Legacy image-space converters (`kinetic_augment.legacy`); pure numpy; deprecation warnings point to the converter |
+| `test_build_generation_cache.py` | Tests the generation-cache builder's `missing_videos` (skips clips already cached, sorted) |
+| `test_run_standin_loop.py` | Tests the stand-in loop script: deterministic clip choice and a one-clip teacher-mode smoke run (needs SMPL-X) |
 | `test_converter.py` | Tests the V1 converter contract and its round trip through SMPL-X |
 | `test_extract_world_landmarks.py` | Tests that a clip's extracted landmarks do not depend on the clip processed before it |
 | `face_assets.py` | Skip marks and paths for the licensed FLAME assets and the MediaPipe face assets |
@@ -42,6 +44,16 @@ Run with `pytest tests/` from the repo root.
 | `test_head_placement.py` | Tests the 11-point neck fit: synthetic recovery of the head joint under 1 mm with the head rotation reproduced exactly |
 | `test_face_regions.py` | Tests vertex normals, full labelling of the head surface, and anchor points landing in their ASL-LEX regions |
 | `test_hand_face_geometry.py` | Tests exact closest-point-on-triangle, signed distance (forehead), and unposed-hand NaN and contact rules |
+| `test_generation_angles.py` | Tests swing/twist decomposition, round trip near pi and bone axes |
+| `test_generation_frames.py` | Tests Frame masks, HandClip round trip and the signer-disjoint split |
+| `test_generation_calibration.py` | Tests limit calibration on synthetic fits (band and margin, own-data false positives, short clips, sparse joints) |
+| `test_generation_checks.py` | Tests limits YAML round trip and the per-frame checks (angle, bend, speed, accel, missing hand, residual) |
+| `test_generation_diffusion.py` | Tests the next-frame diffusion model (windows and masks, normaliser, schedule, loss decreasing, seeded generator proposals, save/load) on synthetic data |
+| `test_generation_fitting.py` | Tests the per-frame SMPL-X fitter (clip fit, batching, missing shoulder, rotation round trip) and SMPL-X bone axes |
+| `test_generation_fixers.py` | Tests Fixer A (angle clamp, error reduction, clean-frame passthrough, speed cap) and the Phase 2 stubs |
+| `test_generation_standin.py` | Tests the stand-in generator (damage rate, clean passthrough, angle detection, bone stretch, seed reproducibility) |
+| `test_generation_loop.py` | Tests the generate-check-fix loop (teacher-mode false positives, unchecked passthrough, short clip skip, free-mode follow-on counting) |
+| `test_generation_metrics.py` | Tests `summarize` counts and `motion_jitter` (no models) |
 | `test_image_proximity.py` | Tests image-space hand-to-head overlap, distance, region choice (front-most, back-facing ignored), hand point order and the head projection's scale and rotation |
 | `test_hand_depth.py` | Tests focal length, back-projection, hand scale, wrist targets on a synthetic perspective scene, and the depth-corrected pipeline on 20 pilot frames |
 | `test_face_pipeline.py` | Tests hand-near-face and the clip pipeline on 20 frames of a real pilot clip (valid head fits, residual, feature-file shapes) |
