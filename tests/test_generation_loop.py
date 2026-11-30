@@ -139,7 +139,8 @@ def test_clean_fixed_frame_does_not_make_next_flag_follow_on(monkeypatch):
     damaged = {12}
 
     class Fitter:
-        def fit(self, frame):
+        def fit_window(self, frames, window=8):
+            frame = frames[-1]
             return SimpleNamespace(
                 body_ok=True, hand_ok=np.zeros(2, bool), tag=int(frame.body[0, 0])
             )
@@ -160,7 +161,9 @@ def test_clean_fixed_frame_does_not_make_next_flag_follow_on(monkeypatch):
     monkeypatch.setattr(
         loop_mod,
         "check_frame",
-        lambda fit, h, dt, lim: [SimpleNamespace(kind="x")] if fit.tag in flagged else [],
+        lambda fit, h, dt, lim, seed=None: (
+            [SimpleNamespace(kind="x")] if fit.tag in flagged else []
+        ),
     )
     monkeypatch.setattr(loop_mod.dataclasses, "asdict", lambda x: dict(vars(x)))
     res = loop_mod.run_loop(Gen(), Fitter(), None, Fixer(), source, 30.0, k=8, mode="free")

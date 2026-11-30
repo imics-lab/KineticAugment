@@ -1,5 +1,7 @@
 """Tests for the generation limits and per-frame checks (no model files needed)."""
 
+from pathlib import Path
+
 import numpy as np
 
 from kinetic_augment.generation.angles import bone_axes
@@ -200,3 +202,119 @@ def test_limits_normalised_so_round_trip_is_equal(tmp_path):
         meta={"t": (1, 2)},
     )
     assert direct.angle[18]["twist"] == (-1.0, 1.0) and direct.meta == {"t": [1, 2]}
+
+
+# ---- version 2 checks: bone length, joint jump, presence flicker ----
+
+from kinetic_augment.generation.checks import ARM_BONES, SeedContext  # noqa: E402
+from kinetic_augment.generation.frames import Frame  # noqa: E402
+
+DT = 1 / 30
+
+
+def _frame(body=None, hands_on=(True, True), hand_shift=None):
+    pts = np.zeros((33, 3))
+    # shoulders 11/12, elbows 13/14, wrists 15/16; every arm bone is 0.3 m, straight down
+    for i, (sh, el, wr) in enumerate(((11, 13, 15), (12, 14, 16))):
+        x = 0.2 * (1 if i == 0 else -1)
+        pts[sh], pts[el], pts[wr] = (x, 0, 0), (x, -0.3, 0), (x, -0.6, 0)
+    for k, v in (body or {}).items():
+        pts[k] = v
+    hands = np.zeros((2, 21, 3))
+    hands[:] = np.linspace(0, 0.1, 21)[None, :, None]
+    if hand_shift is not None:
+        hands[0, 5] += hand_shift
+    return Frame(pts, np.ones(33, bool), hands, np.array(hands_on))
+
+
+def _fit_of(frame):
+    fit = _fit(hand_ok=frame.hand_valid)
+    fit.frame = frame
+    return fit
+
+
+def _limits_v2(**kw):
+    lim = _limits()
+    for k, v in kw.items():
+        setattr(lim, k, v)
+    return lim
+
+
+def test_bone_violation_on_stretched_forearm():
+    seed = SeedContext.from_frames([_frame(), _frame()])
+    np.testing.assert_allclose(seed.arm_lengths, 0.3)
+    stretched = _frame({15: (0.2, -0.3 - 0.3 * 1.3, 0)})  # forearm 0.39 m
+    out = check_frame(_fit_of(stretched), [], DT, _limits_v2(bone=(0.9, 1.1)), seed)
+    assert len(out) == 1
+    v = out[0]
+    assert (v.kind, v.part, v.joint) == ("bone", "body", 15)
+    assert abs(v.value - 1.3) < 1e-6 and v.limit == 1.1
+    assert check_frame(_fit_of(_frame()), [], DT, _limits_v2(bone=(0.9, 1.1)), seed) == []
+    assert check_frame(_fit_of(stretched), [], DT, _limits_v2(bone=(0.9, 1.1)), None) == []
+    assert ARM_BONES[1] == (13, 15)
+
+
+def test_seed_context_ignores_invalid_landmarks():
+    bad = _frame({15: (0.2, -5.0, 0)})
+    bad.body_valid[15] = False
+    seed = SeedContext.from_frames([bad, _frame(), _frame()])
+    np.testing.assert_allclose(seed.arm_lengths, 0.3)
+    only_bad = SeedContext.from_frames([bad])
+    assert np.isnan(only_bad.arm_lengths[1]) and not np.isnan(only_bad.arm_lengths[0])
+
+
+def test_jump_violation():
+    prev = _fit_of(_frame())
+    cur = _fit_of(_frame({15: (0.2, -0.6, 0.1)}))  # wrist moved 0.1 m in 1/30 s = 3 m/s
+    out = check_frame(cur, [prev], DT, _limits_v2(jump_body_mps=1.0))
+    assert [(v.kind, v.part, v.joint) for v in out] == [("jump", "body", 15)]
+    assert abs(out[0].value - 3.0) < 1e-6
+    assert check_frame(cur, [prev], DT, _limits_v2(jump_body_mps=5.0)) == []
+    assert check_frame(cur, [], DT, _limits_v2(jump_body_mps=1.0)) == []
+
+
+def test_hand_jump_uses_hand_local_landmarks():
+    prev = _fit_of(_frame())
+    moved_hand = _fit_of(_frame(hand_shift=(0.05, 0, 0)))  # one fingertip moved 0.05 m
+    out = check_frame(moved_hand, [prev], DT, _limits_v2(jump_hand_mps=1.0))
+    assert [(v.kind, v.part) for v in out] == [("jump", "left")]
+    assert abs(out[0].value - 1.5) < 1e-6
+    # a wrist move changes no hand-local landmark: not a hand jump
+    wrist = _fit_of(_frame({15: (0.2, -0.6, 0.1)}))
+    assert check_frame(wrist, [prev], DT, _limits_v2(jump_hand_mps=1.0)) == []
+    # hand absent in the previous frame: nothing to compare
+    gone = _fit_of(_frame(hands_on=(False, True)))
+    assert check_frame(moved_hand, [gone], DT, _limits_v2(jump_hand_mps=1.0)) == []
+
+
+def test_flicker():
+    lim = _limits_v2(flicker_min_run=3)
+    on, off = _fit_of(_frame()), _fit_of(_frame(hands_on=(False, True)))
+    assert check_frame(off, [on], DT, lim) == []  # first change seen: run start unknown
+    out = check_frame(on, [on, off], DT, lim)
+    assert [(v.kind, v.part, v.value, v.limit) for v in out] == [("flicker", "left", 1.0, 3.0)]
+    # the same off-on pair after a long on run is fine
+    assert check_frame(on, [off, on, on, on, on, off], DT, lim) != []  # run of 1 again
+    assert check_frame(on, [on, off, off, off], DT, lim) == []  # off for 3 frames
+    assert check_frame(on, [on, on], DT, lim) == []  # no change
+
+
+def test_v1_limits_still_load():
+    path = Path(__file__).resolve().parents[1] / "configs" / "generation_limits.yaml"
+    lim = load_limits(path)
+    assert lim.bone is None and lim.jump_body_mps is None
+    assert lim.jump_hand_mps is None and lim.flicker_min_run is None
+    prev, cur = _fit_of(_frame()), _fit_of(_frame({15: (0.2, -0.6, 5.0)}))
+    seed = SeedContext(np.full(4, 0.3))
+    # a stretched, jumping, flickering frame: v1 limits flag nothing new, with or without a seed
+    assert check_frame(cur, [prev, prev], DT, lim, seed) == check_frame(cur, [prev, prev], DT, lim)
+    assert check_frame(cur, [prev, prev], DT, lim) == check_frame(_fit(), [_fit(), _fit()], DT, lim)
+
+
+def test_limits_v2_round_trip(tmp_path):
+    lim = _limits_v2(bone=(0.85, 1.2), jump_body_mps=4.5, jump_hand_mps=9.0, flicker_min_run=4)
+    path = tmp_path / "limits.yaml"
+    save_limits(lim, path)
+    back = load_limits(path)
+    assert back == lim
+    assert back.bone == (0.85, 1.2) and back.flicker_min_run == 4

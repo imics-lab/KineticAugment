@@ -87,3 +87,18 @@ def test_bone_axes_smplx():
     for j, c in ((20, 28), (21, 43)):
         d = sk.rest_joints[c] - sk.rest_joints[j]
         np.testing.assert_allclose(axes[j], d / np.linalg.norm(d), atol=1e-9)
+
+
+@requires_smplx
+@needs_clip
+def test_fit_window_matches_fit_clip_last():
+    frames, fitter, _ = _setup()
+    for t in (10, 40):
+        win = fitter.fit_window(frames[: t + 1], window=8)
+        last = fitter.fit_clip(frames[t - 7 : t + 1])[-1]
+        assert win.frame is frames[t]
+        assert win.body_ok == last.body_ok
+        np.testing.assert_allclose(win.rotations, last.rotations, atol=1e-6)
+        np.testing.assert_allclose(win.hand_recon, last.hand_recon, atol=1e-6, equal_nan=True)
+    short = fitter.fit_window(frames[:3], window=8)  # fewer frames than the window
+    assert short.frame is frames[2]

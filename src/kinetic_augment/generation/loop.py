@@ -9,7 +9,7 @@ from typing import List, Optional
 
 import numpy as np
 
-from kinetic_augment.generation.checks import Limits, check_frame
+from kinetic_augment.generation.checks import Limits, SeedContext, check_frame
 from kinetic_augment.generation.fitting import BODY_FITTED_MP, FrameFit, FrameFitter
 from kinetic_augment.generation.fixers import Fixer
 from kinetic_augment.generation.frames import Frame
@@ -57,11 +57,15 @@ def run_loop(
     fps: float,
     k: int = 8,
     mode: str = "teacher",
+    window: int = 8,
+    seed_context: Optional[SeedContext] = None,
 ) -> LoopResult:
     """Run the loop over `source[k:]`, seeded with `source[:k]`.
 
     teacher: the history always holds the clean source frames (isolates the checker and fixer).
     free: the history holds the loop's own output frames (errors and fixes feed forward).
+    Every frame is fitted with ``fit_window`` over the last ``window`` frames, as calibration
+    fits its clips. ``seed_context`` (default: from the seed frames) feeds the bone-length check.
     """
     if mode not in ("teacher", "free"):
         raise ValueError("mode must be 'teacher' or 'free'")
@@ -70,8 +74,10 @@ def run_loop(
     dt = 1.0 / fps
     frames: List[Frame] = list(source[:k])  # output stream
     history: List[Frame] = list(source[:k])  # what the generator and checker see
-    # Single-frame fits, like every later frame, so all history fits come from one fitting mode.
-    hist_fits: List[FrameFit] = [fitter.fit(f) for f in history]
+    if seed_context is None:
+        seed_context = SeedContext.from_frames(source[:k])
+    # Windowed fits, like every later frame, so all history fits come from one fitting mode.
+    hist_fits: List[FrameFit] = [fitter.fit_window(history[: i + 1], window) for i in range(k)]
     log: List[dict] = []
     prev_damaged_fixed = False  # previous generated frame was damaged and the fixer changed it
 
@@ -79,7 +85,7 @@ def run_loop(
         t0 = time.perf_counter()
         prop = generator.propose(history, t)
         frame = prop.frame
-        fit = fitter.fit(frame)
+        fit = fitter.fit_window(history + [frame], window)
         before = _mpjpe(frame, source[t])
         entry = {
             "t": t,
@@ -96,13 +102,15 @@ def run_loop(
         if not fit.body_ok and not fit.hand_ok.any():
             entry["unchecked"] = True
         else:
-            viol = check_frame(fit, hist_fits, dt, limits)
+            viol = check_frame(fit, hist_fits, dt, limits, seed_context)
             entry["violations"] = [dataclasses.asdict(v) for v in viol]
             if viol:
                 out_frame = fixer.fix(frame, fit, viol, hist_fits, dt)
-                out_fit = fitter.fit(out_frame)
+                out_fit = fitter.fit_window(history + [out_frame], window)
                 entry["fixed"] = True
-                entry["passes_after_fix"] = not check_frame(out_fit, hist_fits, dt, limits)
+                entry["passes_after_fix"] = not check_frame(
+                    out_fit, hist_fits, dt, limits, seed_context
+                )
                 entry["mpjpe_after"] = _mpjpe(out_frame, source[t])
                 if mode == "free" and prop.damage is None and prev_damaged_fixed:
                     entry["follow_on"] = True
@@ -111,8 +119,10 @@ def run_loop(
         frames.append(out_frame)
         entry["seconds"] = time.perf_counter() - t0
         if mode == "teacher":
+            hist_fits.append(
+                fit if _same(frame, source[t]) else fitter.fit_window(history + [source[t]], window)
+            )
             history.append(source[t])
-            hist_fits.append(fit if _same(frame, source[t]) else fitter.fit(source[t]))
         else:
             history.append(out_frame)
             hist_fits.append(out_fit)

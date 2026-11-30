@@ -38,6 +38,7 @@ class FrameFit:
     hand_recon: np.ndarray  # (2, 21, 3)
     body_residual: np.ndarray  # (6,) metres at BODY_FITTED_MP; NaN if unplaced
     hand_rms_mm: np.ndarray  # (2,); NaN if not ok
+    frame: Optional[Frame] = None  # the observed frame this fit came from
 
 
 def _hand_valid_mask(frames: List[Frame], side_idx: int) -> np.ndarray:
@@ -116,6 +117,7 @@ class FrameFitter:
             hand_recon=hand_recon,
             body_residual=residual,
             hand_rms_mm=rms,
+            frame=frame,
         )
 
     def fit(self, frame: Frame) -> FrameFit:
@@ -127,6 +129,15 @@ class FrameFitter:
             return []
         tracks = self._hand_tracks(frames)
         return [self._assemble(f, {s: tracks[s][t] for s in SIDES}) for t, f in enumerate(frames)]
+
+    def fit_window(self, frames: List[Frame], window: int = 8) -> FrameFit:
+        """Fit of the last frame, with the hand tracks fitted over the last ``window`` frames.
+
+        Equal to ``fit_clip(frames[-window:])[-1]`` without fitting the earlier bodies.
+        """
+        frames = frames[-window:]
+        tracks = self._hand_tracks(frames)
+        return self._assemble(frames[-1], {s: tracks[s][-1] for s in SIDES})
 
     def body_from_rotations(self, fit: FrameFit, rotations: np.ndarray) -> np.ndarray:
         """(33, 3) reconstruction (NaN outside BODY_FITTED_MP) of the body at `rotations`."""
