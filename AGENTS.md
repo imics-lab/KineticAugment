@@ -27,6 +27,9 @@ divide by shoulder width, so augmentations are judged in that output format. See
      `docs/Augmentation_Ranges.md`.
    - Augmentation Lab: `lab/` (`kinetic-lab` server and web page, `scripts/build_lab_share.py` for the
      offline zip). See `docs/augmentation-lab.md`.
+   - Validation: `validation/` (manifest + `generate_run`, `replay`, per-entry `checks/`, and the
+     `validate_run` validator), driven by `scripts/generate_samples.py` and
+     `scripts/validate_samples.py`; design in `docs/superpowers/specs/`.
    - Scripts: `scripts/` (not `scripts/legacy/`); viewer: `demo/round_trip/`; research log: `docs/V1_*`.
 2. **Registry library API.** `pipeline/` (`Pipeline.from_preset` / `from_yaml`, `AugmentationChain`,
    datasets), `augmentations/{base,extrinsic,intrinsic,temporal}.py`, `constraints/`, `evaluation/`,
@@ -165,6 +168,8 @@ Augmentation Lab: `kinetic-lab` starts a local web page for comparing augmentati
 - [`src/kinetic_augment/legacy/index.md`](src/kinetic_augment/legacy/index.md)
 - [`src/kinetic_augment/pipeline/index.md`](src/kinetic_augment/pipeline/index.md)
 - [`src/kinetic_augment/utils/index.md`](src/kinetic_augment/utils/index.md)
+- [`src/kinetic_augment/validation/index.md`](src/kinetic_augment/validation/index.md)
+- [`src/kinetic_augment/validation/checks/index.md`](src/kinetic_augment/validation/checks/index.md)
 - [`tests/index.md`](tests/index.md)
 - [`tests/js/index.md`](tests/js/index.md)
 - [`tests/js/fixtures/index.md`](tests/js/fixtures/index.md)

@@ -25,6 +25,15 @@ The framework is not tied to one application. Everything that depends on the tas
 *   **Comprehensive Evaluation:** Built-in metrics for quality, smoothness, diversity, and constraint satisfaction.
 *   **Task-Specific Profiles:** Easily configure the augmentation pipeline using YAML configuration files.
 
+## Try it in your browser: the Augmentation Lab
+
+**[Open the Augmentation Lab →](https://imics-lab.github.io/augmentation-lab/)**
+
+Pick a sign clip, move an augmentation's knobs, and compare augmented signing side by side with the
+original. The page runs in the browser (recent Chrome, or Safari 16.4 and newer) with nothing to
+install. Its grids of augmented results are computed ahead of time for a few WLASL clips. To run
+the lab with live knobs on your own clips, see [docs/augmentation-lab.md](docs/augmentation-lab.md).
+
 ## Seeing the augmentations: the round-trip demo
 
 <p align="center">
@@ -181,6 +190,18 @@ pipeline = Pipeline.from_yaml('configs/slr_profile.yaml')
 augmented = pipeline.process(landmarks, enforce_constraints=True)
 ```
 
+The week-4 profiles (`configs/slr_week4_*.yaml`) use their own format and run through the
+augmentation chain:
+
+```python
+from kinetic_augment.augmentations.chain import AugmentationChain
+from kinetic_augment.augmentations.profile import load_profile
+
+# `skeleton` is the SMPL-X rest skeleton; `clip` is a `ClipData` (fitted body, hands, face)
+chain = AugmentationChain(load_profile('configs/slr_week4_default.yaml'), skeleton)
+result = chain.run(clip)  # ChainResult: .clip, .outputs, .draws, .applied, .fallbacks
+```
+
 `configs/legacy/` holds configs for the deprecated `AugmentationPipeline` (in `src/kinetic_augment/legacy/`). They use a different format and do not load with `Pipeline.from_yaml`.
 
 ### PyTorch Dataset Integration
@@ -295,6 +316,28 @@ Then open <http://localhost:8765/#clip=20983> (round trip) or
 [demo/round_trip/README.md](demo/round_trip/README.md#quick-start-run-the-viewer-for-one-clip)
 gives every step, the model files needed, how to check each step worked, and fixes for common
 problems.
+
+## Validating generated samples
+
+Generate samples with a manifest, then validate them (needs the SMPL-X models and cached landmarks):
+
+```bash
+python scripts/generate_samples.py --profile configs/slr_week4_default.yaml --clips 01991 \
+    --landmark-dir data/test_output --out runs/demo --variants 2 --base-seed 7
+python scripts/validate_samples.py runs/demo
+```
+
+Every sample is replayed from the manifest (the stored source clip, the recorded draws and the
+resolved profile; the YAML is not read again) and each augmentation's own checks run on it. Reports
+go to `runs/demo/validation/` (`<sample_id>.json`, `summary.json`, `summary.md`). A sample's status is
+the worst of its checks: PASS, NOT EVALUATED (a check could not measure, never a pass), REVIEW (a
+human should look) or FAIL (exit code 1). PASS means each augmentation did what it claims; it does
+not mean the sample is good for training. `summary.md` reports each entry's own checks apart from
+the universal checks (range, missingness, coverage, untouched parts) and lists every NOT EVALUATED
+and REVIEW result by check and reason. The mirror's `blacklist` check FAILs a sample whose gloss
+is on the profile's blacklist (`configs/mirror_blacklist.yaml`, read at validation time) yet was
+mirrored, and REVIEWs a clip with no known gloss, since it could not be screened. See
+`src/kinetic_augment/validation/`.
 
 ## Augmentation Lab
 

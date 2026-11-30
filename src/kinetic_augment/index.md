@@ -11,5 +11,6 @@
 | `lab/` | Augmentation Lab: the `kinetic-lab` server, pane runner, share build, saved settings and the web page (see `lab/index.md`) |
 | `pipeline/` | Registry-based `Pipeline`, config, presets, chains, PyTorch datasets |
 | `utils/` | 543-landmark layout, left/right maps, smoothing |
+| `validation/` | Validation of the week-4 augmentations: result types, replay snapshots, checks (see `validation/index.md`) |
 | `legacy/` | **Legacy.** Deprecated pipeline, function-style augmentations, canonicalization, old converters |
 | `index.md` | This index |

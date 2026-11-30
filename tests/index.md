@@ -35,6 +35,7 @@ Run with `pytest tests/` from the repo root.
 | `test_week4_limb_length.py` | Tests limb length scaling: bone lengths, identity, wrist retargeting (reachable and unreachable), draw ranges |
 | `test_week4_face.py` | Tests blendshape groups, the expression map fit, expression jitter (identity, mouth off, unit-interval scores, rigid points, fallbacks, frame noise, key validation) |
 | `test_week4_fingers.py` | Tests handshape features, feature-change margins, flexion axes and mirroring, coupled finger noise (identity, DIP follows PIP, limits, coupling) and handshape jitter (preserved features, fallback, missing hand) |
+| `test_mirror_blacklist.py` | Tests that a blacklisted gloss never mirrors, the gloss map, path resolution, validation and chain integration |
 | `test_week4_scene.py` | Tests the face mirror table, blendshape mirror, scene composition (view, scale, mirror, shift), identity, hand swap, view distances, camera fit and uncentre keeping hands in frame |
 | `test_week4_timing.py` | Tests time warp rate maths and modes, short clips, frame-drop gap limit and fills, and hand-dropout runs (detected frames only, truncation, identity) |
 | `test_tier1.py` | Tests the Tier 1 augmentations: sampling ranges, transforms, re-timing, the camera fit and the hands-in-frame limit |
@@ -52,6 +53,8 @@ Run with `pytest tests/` from the repo root.
 | `test_week4_profile.py` | Tests the week-4 profile loader, the proven-range comments in the shipped YAMLs, the chain's determinism, identity and stream independence |
 | `test_lab_bundle.py` | Tests the pane blob encode/decode (round trip, deltas, header) and that the week-4 demo helpers moved into `kinetic_augment.lab` still import |
 | `test_lab_chain_hook.py` | Tests the chain draw hook (none is unchanged, a hook replaces the draw before apply) and `profile_from_dict` against `load_profile` |
+| `test_validation_chain_hooks.py` | Tests the chain step hook (no effect on results, call order and before/after identity, gated and no-camera calls) and `last_context` pivot |
+| `test_validation_core.py` | Tests validation core types: `worst`, `CheckResult` JSON, `compare_draws`, `fingerprint`, `part_points` |
 | `test_week4_report.py` | Tests `report.measure`: identity gives zeros, a 1 cm wrist shift reads 10 mm, unaligned runs skip the frame-by-frame keys |
 | `test_lab_extreme.py` | Tests extreme draws: every entry's edge rule (low/high signs, mirrored axes, frame-drop keep recomputed) and the pass-through hook |
 | `test_lab_pane.py` | Tests the lab pane runner (`pane_profile`, `PaneRequest.key`, `run_pane` vs the week-4 chain, extreme truncation, speed) and the `ClipStore` |
@@ -61,8 +64,17 @@ Run with `pytest tests/` from the repo root.
 | `test_lab_server.py` | Tests the lab routes with a fake store and models (setup mode, panes, uploads, saved settings) and the `kinetic-lab` host check |
 | `test_lab_schema.py` | Tests the lab knob schema: every lab entry and range key has a knob, defaults sit within limits, plain text is present, the extreme flag matches, and each knob's limits are accepted by the augmentation |
 | `test_lab_share.py` | Tests the share build: the pane grid (defaults, proven edges, extreme only where allowed), the size-budget choice, no modules or fetch in the page, mesh decimation and a small real zip |
+| `test_validation_replay.py` | Replay of a generated run: all four replay checks, an edited draw, a changed source, a camera-less clip, in-place mutation flags, joint_coupled_noise (with and without drift) and a gated entry |
+| `test_validation_universal.py` | Tests the check registry (`run_step`, gated and unregistered cases) and the universal checks on hand-built outputs |
+| `test_validation_manifest.py` | Sample ids, source/sample snapshot round trips, manifest records and `generate_run` |
 | `test_lab_js.py` | Runs the Lab page's Node tests (`tests/js/*.test.js`) on freshly written fixtures; skips without `node` |
 | `test_lab_docs.py` | Tests that every Lab file is in its folder index, AGENTS.md lists the indexes, the setup page is a plain classic page, and the Lab doc is linked |
 | `test_lab_yaml_edit.py` | Builds the Save button's YAML in Node for every lab entry (all knobs moved) and checks each loads with `validate_profile_text`, carries the edits, writes only moved knobs (no demo overrides or `mode_weights`, Ruling R18), keeps every line and comment; skips without `node` |
 | `js/` | Node tests for the Lab page's scripts and their fixture writer (see `js/index.md`) |
+| `validation_helpers.py` | `make_snapshot(name, ...)`: runs one chain entry (after optional `preceding` entries) on the synthetic clip and returns its `StepSnapshot` and `CheckContext` for the validation check tests |
+| `test_validation_scene.py` | Scene checks: each entry passes on the synthetic clip; fault injection (body-only scale, mirror without side swap, pixel-offset uncentre, wrong yaw, missing hand) |
+| `test_validation_body.py` | Body checks: each entry passes on the synthetic and pilot clips; fault injection (stretched bone, moved fingers, wrong factor / offset, wrists moved, bad recorded wrist movement) |
+| `test_validation_hands_face.py` | Finger and face checks: each entry passes on the synthetic and pilot clips; fault injection (wrong flexion angle or sign, stretched bone, handshape class change, fallback not identity, moved jaw blendshape, moved rigid face point) |
+| `test_validation_timing.py` | Temporal checks: each entry passes (all warp modes, all frame-drop fills, hand dropout, dropout after a frame drop); fault injection (wrong length or duration, wrong rates / segment with right length, 300 ms gap, unsorted keep, min fps, bad hold / interpolate filler, NaN outside a dropout run, wrong frames, run on an undetected frame, too long, unmasked); every chain entry is registered |
+| `test_validation_end_to_end.py` | Generate then validate on the synthetic clip: all default entries pass, edited manifest draw FAILs, a body-only scale FAILs `scene.scale.*`, a changed YAML is ignored, all-gated passes, JSON has no NaN, a broken sample FAILs, is listed under `errors` and the run continues, stale reports are removed only on a full run |
 | `index.md` | This index |
