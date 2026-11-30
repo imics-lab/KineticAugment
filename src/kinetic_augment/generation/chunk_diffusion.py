@@ -491,6 +491,19 @@ def sample_chunk(
     each predicted x0 takes a gradient step: x0 -= guide_scale * d energy / d x0.
     """
     model, sched, cfg = bundle.model, bundle.sched, bundle.config
+    was_training = model.training
+    model.eval()  # sampling never uses dropout; the caller's mode is restored on return
+    try:
+        return _sample_loop(
+            model, sched, cfg, ctx, gloss, progress, generator, guidance, energy_fn, guide_scale
+        )
+    finally:
+        model.train(was_training)
+
+
+def _sample_loop(
+    model, sched, cfg, ctx, gloss, progress, generator, guidance, energy_fn, guide_scale
+):
     n, dev = ctx.shape[0], ctx.device
     null = torch.full_like(gloss, model.n_glosses)
     shape = (n, cfg.horizon, TARGET_FRAME_DIM)
@@ -571,8 +584,6 @@ class ChunkDiffusionGenerator:
         self.device = next(bundle.model.parameters()).device
         self.rng = torch.Generator(device="cpu").manual_seed(seed)
         self.lengths: Optional[SeedLengths] = None
-        self._refs_key = None
-        self._refs = None
 
     def _check(self, history: List[Frame]) -> None:
         if len(history) < self.cfg.k:
@@ -592,14 +603,14 @@ class ChunkDiffusionGenerator:
         return z.to(self.device)
 
     def _decode_refs(self, history: List[Frame]):
-        """Last root and the last frame's filled body / hand directions (cached per history)."""
-        key = (len(history), id(history[-1]))
-        if key != self._refs_key:
-            enc = encode_frames(history[-self.cfg.k :])
-            body_f, hand_f = _filled_dirs(enc)
-            self._refs = (enc["root"][-1], body_f[-1], hand_f[-1])
-            self._refs_key = key
-        return self._refs
+        """Last root and the last frame's filled body / hand directions.
+
+        Recomputed on every call (about a millisecond): fixers may edit or replace history
+        frames in place, so nothing here is cached.
+        """
+        enc = encode_frames(history[-self.cfg.k :])
+        body_f, hand_f = _filled_dirs(enc)
+        return enc["root"][-1], body_f[-1], hand_f[-1]
 
     def decode_torch(
         self, x0_norm: torch.Tensor, history: List[Frame]

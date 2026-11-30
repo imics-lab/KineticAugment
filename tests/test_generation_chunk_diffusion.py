@@ -323,3 +323,42 @@ def test_context_noise_is_a_random_walk():
     # sigma ~ U(0, 0.3): last-frame variance E[sigma^2] = 0.03; first frame 1/16 of that
     assert noise[:, -1, :-2].var().item() == pytest.approx(0.03, rel=0.1)
     assert noise[:, 0, :-2].var().item() == pytest.approx(0.03 / 16, rel=0.1)
+
+
+def test_decode_follows_a_replaced_last_frame():
+    b, _ = _bundle()
+    hist = _clip(n=6)
+    gen = ChunkDiffusionGenerator(b, "a", total_frames=20, seed=0)
+    gen.propose(hist, 6)
+    x0 = torch.zeros(1, CFG.horizon, TARGET_FRAME_DIM, dtype=torch.float64)
+    root_mean = torch.as_tensor(b.tgt_norm.mean[0, :3], dtype=torch.float64)
+    body, _ = gen.decode_torch(x0, hist)
+    np.testing.assert_allclose(body[0, 0, 23].numpy(), hist[-1].body[23] + root_mean.numpy())
+    # replace the last frame in place (same list length), then mutate it in place too
+    moved = Frame(hist[-1].body + 0.5, hist[-1].body_valid, hist[-1].hands, hist[-1].hand_valid)
+    hist[-1] = moved
+    body, _ = gen.decode_torch(x0, hist)
+    np.testing.assert_allclose(body[0, 0, 23].numpy(), moved.body[23] + root_mean.numpy())
+    moved.body[23] += 1.0
+    body, _ = gen.decode_torch(x0, hist)
+    np.testing.assert_allclose(body[0, 0, 23].numpy(), moved.body[23] + root_mean.numpy())
+
+
+def test_sampling_ignores_dropout_and_restores_mode():
+    cfg = ChunkConfig(k=4, horizon=2, d_model=32, layers=1, heads=2, dropout=0.5, steps=5)
+    b, data = _bundle(cfg)
+    b.model.train()
+    batch = _batch(b, data, torch.arange(2))
+
+    def draw():
+        g = torch.Generator().manual_seed(11)
+        return sample_chunk(b, batch["ctx"], batch["gloss"], batch["progress"], g)
+
+    (x1, l1), (x2, l2) = draw(), draw()
+    torch.testing.assert_close(x1, x2)
+    torch.testing.assert_close(l1, l2)
+    assert b.model.training
+    hist = _clip(n=6)
+    f1 = ChunkDiffusionGenerator(b, "a", total_frames=20, seed=2).propose(hist, 6).frame
+    f2 = ChunkDiffusionGenerator(b, "a", total_frames=20, seed=2).propose(hist, 6).frame
+    np.testing.assert_array_equal(f1.body, f2.body)
