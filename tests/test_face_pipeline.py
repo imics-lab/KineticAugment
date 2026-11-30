@@ -161,3 +161,28 @@ def test_unknown_body_mode_raises():
     hands, face, models = _load_pilot()
     with pytest.raises(ValueError, match="body_mode"):
         run_clip(hands, face, models, frames=np.arange(0, 2), body_mode="legs")
+
+
+@requires_face_assets
+def test_full_mode_mixes_pelvis_rooted_and_fallback_frames():
+    from dataclasses import replace
+
+    from kinetic_augment.body_model.face_pipeline import run_clip
+
+    hands, face, models = _load_pilot()
+    span = np.arange(0, 21)
+    hidden = span % 3 == 0  # hips unreliable on every third frame only
+    visibility = hands.pose_visibility.copy()
+    for t in span[hidden]:
+        visibility[t, [23, 24]] = 0.0
+    hands = replace(hands, pose_visibility=visibility)
+    arms = run_clip(hands, face, models, frames=span)
+    full = run_clip(hands, face, models, frames=span, body_mode="full")
+    assert full.body_ok.all()
+    np.testing.assert_array_equal(full.pelvis_rooted, ~hidden)
+    arm_joints = list(range(16, 22))
+    assert np.allclose(full.rotations[hidden][:, arm_joints], arms.rotations[hidden][:, arm_joints])
+    assert np.allclose(full.transl[hidden], arms.transl[hidden])
+    assert not full.pose_placed[hidden][:, 23:].any()
+    # The pilot clip's legs are not visible, so only the hips are placed on pelvis-rooted frames.
+    assert full.pose_placed[~hidden][:, [23, 24]].all()

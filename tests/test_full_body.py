@@ -278,3 +278,14 @@ def test_full_fit_without_face_landmarks_leaves_head_at_rest(skeleton):
     fit = fit_body(landmarks, validity, skeleton, body="full")
     assert fit.coarse is None or not fit.coarse.any()
     assert not fit.body_pose[33:36].any() and not fit.body_pose[42:45].any()  # joints 12, 15
+
+
+def test_shaped_skeleton_recomputes_head_rest_points(skeleton):
+    betas = np.zeros(10)
+    betas[:3] = [2.0, -1.5, 1.0]
+    shaped = skeleton.shaped(betas)
+    for name in ("rest_ears", "rest_eyes", "rest_nose"):
+        base, other = getattr(skeleton, name), getattr(shaped, name)
+        assert np.isfinite(other).all() and other.shape == base.shape
+        assert not np.allclose(other, base, atol=1e-4), name
+    assert np.array_equal(skeleton.rest_ears, skeleton.shaped(np.zeros(10)).rest_ears)
