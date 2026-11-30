@@ -13,9 +13,11 @@ pelvis instead:
   3. Arm and leg bones by swing IK below that torso. Unobserved leg bones stay at rest and are not
      placed; unobserved arm bones hang as in arms mode.
   4. Translation that puts the posed hip centre on the observed one.
+  5. Neck and head from the nose and the ears (else the eyes), coarsely (`coarse_head`): the face
+     rows are flagged `BodyFit.coarse`, never `placed`.
 
-Without both hips the pelvis frame is undefined, so the fit falls back to arms mode unchanged and
-says so (`BodyFit.fallback`). Heels are not fitted -- no bone runs to them -- so they are never
+Without both hips the pelvis frame is undefined, so the fit falls back to arms mode (still with the
+coarse head) and says so (`BodyFit.fallback`). Heels are not fitted -- no bone runs to them -- so they are never
 marked placed.
 """
 
@@ -57,12 +59,19 @@ SMPLX_LEG_BONES: List[BoneSpec] = [
     (8, 11, 28, 32),
 ]
 
+NECK_JOINT, HEAD_JOINT = 12, 15
 SPINE_JOINTS = (3, 6, 9)
 SPINE_SHARES = (1 / 3, 1 / 3, 1 / 3)
 
 # Bounds on the pelvis-tilt refinement in `pelvis_rotation`.
 PELVIS_TILT_MAX_ITER = 50
 PELVIS_TILT_TOL = 1e-10  # radians
+
+# Landmark pairs that fix the head's rotation about the nose: ears first, then eyes. Each entry is
+# (left MediaPipe index, right MediaPipe index, skeleton attribute holding the rest points).
+COARSE_HEAD_PAIRS = ((7, 8, "rest_ears"), (2, 5, "rest_eyes"))
+NOSE_MP = 0
+COARSE_ROWS = slice(0, 11)  # nose, eyes, ears, mouth: the face landmarks
 
 FULL_CORRESPONDENCE = ARM_CORRESPONDENCE + [
     (1, 23),  # left hip
@@ -179,6 +188,70 @@ def placed_full(usable: np.ndarray, pelvis_ok: bool) -> np.ndarray:
     return placed
 
 
+def coarse_head(landmarks, usable, rotations, transl, skeleton):
+    """
+    Neck and head local axis-angle (each (3,)) from the pose landmarks alone, or None.
+
+    The head's world rotation is the one carrying the rest ear (else eye) pair and nose onto the
+    observed ones (`torso_rotation` with the nose as apex). It is split into neck and head by
+    `head_converter.split_neck_head`, using the ear midpoint when both ears are usable. The nose
+    and one complete pair are required, otherwise None. `rotations` ((55, 3)) and `transl` are
+    the body fit's; their neck and head entries are ignored.
+    """
+    from kinetic_augment.body_model.head_converter import split_neck_head
+
+    usable = np.asarray(usable, dtype=bool)
+    if not usable[NOSE_MP]:
+        return None
+    for left, right, attribute in COARSE_HEAD_PAIRS:
+        if usable[left] and usable[right]:
+            break
+    else:
+        return None
+    rest_pair = getattr(skeleton, attribute)
+    try:
+        head_world = torso_rotation(
+            rest_pair[0],
+            rest_pair[1],
+            landmarks[left],
+            landmarks[right],
+            rest_apex=skeleton.rest_nose,
+            obs_apex=landmarks[NOSE_MP],
+        )
+    except ValueError:  # coincident points: no axis
+        return None
+    ears = COARSE_HEAD_PAIRS[0]
+    ears_ok = usable[ears[0]] and usable[ears[1]]
+    split = split_neck_head(
+        rotations,
+        transl,
+        skeleton,
+        skeleton.rest_ears.mean(axis=0),
+        head_world,
+        0.5 * (landmarks[ears[0]] + landmarks[ears[1]]) if ears_ok else None,
+    )
+    return split.neck, split.head
+
+
+def _with_coarse_head(fit: BodyFit, landmarks, usable, skeleton) -> BodyFit:
+    """`fit` with neck and head written in and flagged coarse, when `coarse_head` can fit them."""
+    rotations = np.zeros((skeleton.num_joints, 3))
+    rotations[0] = fit.global_orient
+    rotations[1:22] = np.asarray(fit.body_pose).reshape(21, 3)
+    result = coarse_head(landmarks, usable, rotations, fit.transl, skeleton)
+    if result is None:
+        return fit
+    neck, head = result
+    body_pose = np.array(fit.body_pose, dtype=np.float64)
+    body_pose[(NECK_JOINT - 1) * 3 : NECK_JOINT * 3] = neck
+    body_pose[(HEAD_JOINT - 1) * 3 : HEAD_JOINT * 3] = head
+    fit.body_pose = body_pose
+    if fit.coarse is None:
+        fit.coarse = np.zeros(33, dtype=bool)
+    fit.coarse[COARSE_ROWS] = True
+    return fit
+
+
 def fit_full_body(landmarks: np.ndarray, validity: np.ndarray, skeleton) -> BodyFit:
     """
     Fit SMPL-X to one frame of world-coordinate landmarks with a pelvis root, spine and legs.
@@ -196,7 +269,7 @@ def fit_full_body(landmarks: np.ndarray, validity: np.ndarray, skeleton) -> Body
     if pelvis is None:
         fit = fit_body(landmarks, validity, skeleton)
         fit.body, fit.fallback = "full", True
-        return fit
+        return _with_coarse_head(fit, landmarks, usable, skeleton)
 
     upper = _upper_torso_rotation(landmarks, usable, skeleton)
     initial = np.zeros((skeleton.num_joints, 3))
@@ -217,7 +290,7 @@ def fit_full_body(landmarks: np.ndarray, validity: np.ndarray, skeleton) -> Body
     hips_obs = 0.5 * (landmarks[LEFT_HIP_MP] + landmarks[RIGHT_HIP_MP])
     hips_posed = 0.5 * (posed[LEFT_HIP_SMPLX] + posed[RIGHT_HIP_SMPLX])
 
-    return BodyFit(
+    fit = BodyFit(
         body_pose=rotations[1:22].reshape(63).copy(),
         global_orient=rotations[0].copy(),
         transl=hips_obs - hips_posed,
@@ -225,3 +298,4 @@ def fit_full_body(landmarks: np.ndarray, validity: np.ndarray, skeleton) -> Body
         placed=placed,
         body="full",
     )
+    return _with_coarse_head(fit, landmarks, usable, skeleton)

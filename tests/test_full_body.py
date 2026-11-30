@@ -168,3 +168,113 @@ def test_swing_ik_initial_rotations_are_kept_for_undriven_joints(skeleton):
         solve_swing_ik(landmarks, skeleton, SMPLX_ARM_BONES),
         solve_swing_ik(landmarks, skeleton, SMPLX_ARM_BONES, initial=None),
     )
+
+
+def head_landmarks(skeleton, rotations):
+    """
+    `landmarks_from` plus the eyes (2, 5) and ears (7, 8), rigid on the head joint; the neck and
+    head rotations of `rotations` may be non-zero because the points follow joint 15.
+    """
+    from kinetic_augment.body_model.converter import ARM_CORRESPONDENCE
+    from kinetic_augment.body_model.kinematics import forward_kinematics
+
+    face = {
+        0: skeleton.rest_nose,
+        2: skeleton.rest_eyes[0],
+        5: skeleton.rest_eyes[1],
+        7: skeleton.rest_ears[0],
+        8: skeleton.rest_ears[1],
+    }
+    extended = SimpleNamespace(
+        rest_joints=np.vstack([skeleton.rest_joints, np.array(list(face.values()))]),
+        parents=np.append(skeleton.parents, [HEAD_JOINT] * len(face)),
+        num_joints=skeleton.num_joints + len(face),
+    )
+    posed = forward_kinematics(np.vstack([rotations, np.zeros((len(face), 3))]), extended)
+    landmarks = np.full((33, 3), np.nan)
+    for smplx_idx, mp_idx in ARM_CORRESPONDENCE + LEG_POINTS:
+        landmarks[mp_idx] = posed[smplx_idx]
+    for k, mp_idx in enumerate(face):
+        landmarks[mp_idx] = posed[skeleton.num_joints + k]
+    return landmarks, np.isfinite(landmarks).all(axis=1)
+
+
+def head_yawed_pose(skeleton):
+    rotations = bent_pose(skeleton)
+    rotations[HEAD_JOINT] = rotvec([0, 25, 0])
+    return rotations
+
+
+def global_head(rotations, skeleton):
+    from kinetic_augment.body_model.assembly import global_rotations
+
+    return global_rotations(rotations, skeleton.parents)[HEAD_JOINT]
+
+
+def angle_between(a, b):
+    return np.linalg.norm(Rotation.from_matrix(a.T @ b).as_rotvec())
+
+
+def body_rotations_of(fit, skeleton):
+    rotations = np.zeros((skeleton.num_joints, 3))
+    rotations[0] = fit.global_orient
+    rotations[1:22] = fit.body_pose.reshape(21, 3)
+    return rotations
+
+
+@pytest.mark.parametrize("hide", [(), (7, 8)], ids=["ears", "eyes_only"])
+def test_coarse_head_recovers_head_yaw(skeleton, hide):
+    from kinetic_augment.body_model.full_body import coarse_head
+
+    truth = head_yawed_pose(skeleton)
+    landmarks, usable = head_landmarks(skeleton, truth)
+    usable[list(hide)] = False
+    rotations = truth.copy()
+    rotations[[12, HEAD_JOINT]] = 0.0
+    neck, head = coarse_head(landmarks, usable, rotations, np.zeros(3), skeleton)
+    rotations[12], rotations[HEAD_JOINT] = neck, head
+    assert angle_between(
+        global_head(rotations, skeleton), global_head(truth, skeleton)
+    ) < np.radians(3)
+
+
+def test_coarse_head_needs_the_nose(skeleton):
+    from kinetic_augment.body_model.full_body import coarse_head
+
+    landmarks, usable = head_landmarks(skeleton, head_yawed_pose(skeleton))
+    usable[0] = False
+    assert coarse_head(landmarks, usable, bent_pose(skeleton), np.zeros(3), skeleton) is None
+
+
+def test_coarse_head_needs_a_pair(skeleton):
+    from kinetic_augment.body_model.full_body import coarse_head
+
+    landmarks, usable = head_landmarks(skeleton, head_yawed_pose(skeleton))
+    usable[[7, 2]] = False  # one ear and one eye: neither pair is complete
+    assert coarse_head(landmarks, usable, bent_pose(skeleton), np.zeros(3), skeleton) is None
+
+
+def test_full_fit_flags_head_rows_coarse_not_placed(skeleton):
+    from kinetic_augment.body_model.converter import fit_body
+
+    truth = head_yawed_pose(skeleton)
+    landmarks, validity = head_landmarks(skeleton, truth)
+    for fit in (
+        fit_body(landmarks, validity, skeleton, body="full"),
+        fit_body(landmarks, np.where(np.arange(33) == 24, False, validity), skeleton, body="full"),
+    ):  # pelvis-rooted, then the arms-mode fallback
+        assert fit.coarse[:11].all() and not fit.coarse[11:].any()
+        assert not fit.placed[:11].any()
+        assert angle_between(
+            global_head(body_rotations_of(fit, skeleton), skeleton), global_head(truth, skeleton)
+        ) < np.radians(3)
+
+
+def test_full_fit_without_face_landmarks_leaves_head_at_rest(skeleton):
+    from kinetic_augment.body_model.converter import fit_body
+
+    landmarks, validity = landmarks_from(skeleton, bent_pose(skeleton))
+    validity[0] = False
+    fit = fit_body(landmarks, validity, skeleton, body="full")
+    assert fit.coarse is None or not fit.coarse.any()
+    assert not fit.body_pose[33:36].any() and not fit.body_pose[42:45].any()  # joints 12, 15

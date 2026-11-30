@@ -22,6 +22,7 @@ from .assembly import (
     pose_mesh,
 )
 from .converter import fit_body
+from .full_body import BODY_MODES
 from .face_correspondence import (
     LEFT_EYE_OUTER,
     RIGID,
@@ -159,6 +160,11 @@ class ClipFaceResult:
     depth_corrected: bool = False
     fov_deg: float = DEFAULT_VERTICAL_FOV_DEG
     hands_meta: Dict = field(default_factory=dict)
+    # Full-body mode (`run_clip(body_mode="full")`); the arrays are None in arms mode.
+    body_mode: str = "arms"
+    pose_placed: np.ndarray = None  # (T, 33) bool: landmarks the body fit determines
+    pose_coarse: np.ndarray = None  # (T, 33) bool: landmarks placed only coarsely (the head rows)
+    pelvis_rooted: np.ndarray = None  # (T,) bool: pelvis-rooted fit, not the arms-mode fallback
 
 
 def _fit_hands(hands, mano, frames):
@@ -182,6 +188,7 @@ def run_clip(
     depth_corrected=False,
     fov_deg=DEFAULT_VERTICAL_FOV_DEG,
     attach_face_stream=True,
+    body_mode="arms",
 ) -> ClipFaceResult:
     """
     Fit and measure every frame (or `frames`, source indices) of one clip.
@@ -203,9 +210,18 @@ def run_clip(
     affected hand's fitted geometry is masked and `geometry_valid` records whether each side is
     usable. `contact_valid` remains false until contact has independent calibration.
 
+    `body_mode="full"` fits the body from the pelvis (`fit_body(..., body="full")`), falling back
+    to the arms-mode fit on frames with an unreliable hip. It also keeps hands valid without a
+    reliable face: the head requirement of `geometry_valid` is dropped, and a frame with no face
+    keeps the body fit's coarse neck and head instead of zeroing them. `pose_placed`,
+    `pose_coarse` and `pelvis_rooted` are filled in this mode only.
+
     Raises:
-        ValueError: the hand and face clips do not share frames.
+        ValueError: the hand and face clips do not share frames, or `body_mode` is unknown.
     """
+    if body_mode not in BODY_MODES:
+        raise ValueError(f"unknown body_mode {body_mode!r}; expected 'arms' or 'full'")
+    full = body_mode == "full"
     validate_face_inputs(hands, face)
     frames = np.arange(len(face.valid)) if frames is None else np.asarray(frames)
     if frames.ndim != 1 or not np.issubdtype(frames.dtype, np.integer):
@@ -241,6 +257,11 @@ def run_clip(
         np.full((n, 2), np.nan),
         np.zeros((n, 2), bool),
     )
+    result.body_mode = body_mode
+    if full:
+        result.pose_placed = np.zeros((n, 33), dtype=bool)
+        result.pose_coarse = np.zeros((n, 33), dtype=bool)
+        result.pelvis_rooted = np.zeros(n, dtype=bool)
     result.depth_corrected, result.fov_deg = bool(depth_corrected), float(fov_deg)
     result.hands_meta = dict(getattr(hands, "meta", {}) or {})
     result.face_landmarks = np.asarray(face.landmarks[frames]).copy()
@@ -278,13 +299,18 @@ def run_clip(
             _face_visibility(result.face_pixels[i], outlines) & result.face_point_valid[i]
         )
         try:
-            body_fit = fit_body(pose[t], ok[t], body)
+            body_fit = fit_body(pose[t], ok[t], body, body_mode)
         except ValueError:
             result.head_fits.append(fit_head(None, [], np.zeros((55, 3)), np.zeros(3), template))
             result.geometry.append(None)
             result.image_geometry.append(None)
             continue
         result.body_ok[i] = True
+        if full:
+            result.pose_placed[i] = body_fit.placed
+            if body_fit.coarse is not None:
+                result.pose_coarse[i] = body_fit.coarse
+            result.pelvis_rooted[i] = not body_fit.fallback
         hand_fit_i = {side: hand_fits[side][i] for side in SIDES}
         hand_recon_i = {side: hand_recon[side][i] for side in SIDES}
         ears = pose[t, list(EARS)].mean(axis=0) if ok[t, list(EARS)].all() else None
@@ -299,6 +325,7 @@ def run_clip(
             outlines,
             template,
             ears,
+            body_mode,
         )
         geometry = hand_face_geometry(mesh, surface, posed)
         image_geometry = _image_geometry(
@@ -348,6 +375,7 @@ def run_clip(
                     ears,
                     hands,
                     body_fit.transl,
+                    body_mode,
                 )
                 if second is not None:
                     rotations, head, mesh, posed, geometry, image_geometry, transl = second
@@ -380,6 +408,7 @@ def run_clip(
             hand_ok,
             result.wrist_corrected[i] if depth_corrected else np.zeros(2, bool),
             result.wrist_reached[i],
+            require_head=not full,
         )
         _mask_geometry(geometry, result.geometry_valid[i])
         result.head_fits.append(head)
@@ -405,14 +434,32 @@ def _head_centroid(corr, mesh, observed_face, head):
 
 
 def _assemble(
-    body, betas, models, body_fit, hand_fit, hand_recon, observed_face, outlines, template, ears
+    body,
+    betas,
+    models,
+    body_fit,
+    hand_fit,
+    hand_recon,
+    observed_face,
+    outlines,
+    template,
+    ears,
+    body_mode="arms",
 ):
-    """Hands, then head, attached to one body fit; returns rotations, head, mesh, hands posed."""
+    """
+    Hands, then head, attached to one body fit; returns rotations, head, mesh, hands posed.
+
+    In full mode a frame without a face (`head.valid` False) keeps the body fit's coarse neck and
+    head; `attach_head` would zero them. The jaw stays at rest.
+    """
     rotations, posed = attach_hands(
         body_rotations(body_fit), body.parents, hand_fit, hand_recon, models.smplx_hands
     )
     head = fit_head(observed_face, outlines, rotations, body_fit.transl, template, ears)
+    coarse = rotations[[NECK, HEAD]].copy()
     rotations = attach_head(rotations, head)
+    if body_mode == "full" and not head.valid:
+        rotations[[NECK, HEAD]] = coarse
     return rotations, head, pose_mesh(body, rotations, betas, body_fit.transl), posed
 
 
@@ -435,6 +482,7 @@ def _depth_pass(
     ears,
     hands,
     first_transl,
+    body_mode="arms",
 ):
     """
     Second pass of one frame with the corrected wrists (see `run_clip`).
@@ -448,7 +496,7 @@ def _depth_pass(
         if targets.corrected[s]:
             landmarks[wrist], valid[wrist] = targets.target[s], True
     try:
-        body_fit = fit_body(landmarks, valid, body)
+        body_fit = fit_body(landmarks, valid, body, body_mode)
     except ValueError:
         return None
     # `fit_body` sets the translation to the mean arm residual, wrists included, so a wrist 0.1-
@@ -456,7 +504,17 @@ def _depth_pass(
     # pass's head, so the head and torso stay where they were.
     body_fit = replace(body_fit, transl=first_transl)
     rotations, head, mesh, posed = _assemble(
-        body, betas, models, body_fit, hand_fit, hand_recon, observed_face, outlines, template, ears
+        body,
+        betas,
+        models,
+        body_fit,
+        hand_fit,
+        hand_recon,
+        observed_face,
+        outlines,
+        template,
+        ears,
+        body_mode,
     )
     geometry = hand_face_geometry(mesh, surface, posed)
     image_geometry = _image_geometry(
@@ -496,12 +554,24 @@ def _face_visibility(face_pixels, outlines):
     return visible
 
 
-def geometry_valid_mask(head_reliable, body_valid, hands_posed, wrist_corrected, wrist_reached):
-    """Per-hand fitted-geometry validity; a failed correction invalidates that hand only."""
+def geometry_valid_mask(
+    head_reliable,
+    body_valid,
+    hands_posed,
+    wrist_corrected,
+    wrist_reached,
+    require_head=True,
+):
+    """
+    Per-hand fitted-geometry validity; a failed correction invalidates that hand only.
+
+    `require_head=False` (full-body mode) drops the head condition, which exists because the hand
+    geometry is measured against the face.
+    """
     posed = np.asarray(hands_posed, dtype=bool).reshape(2)
     corrected = np.asarray(wrist_corrected, dtype=bool).reshape(2)
     reached = np.asarray(wrist_reached, dtype=bool).reshape(2)
-    return bool(head_reliable and body_valid) & posed & (~corrected | reached)
+    return bool((head_reliable or not require_head) and body_valid) & posed & (~corrected | reached)
 
 
 def _mask_geometry(geometry, valid):
