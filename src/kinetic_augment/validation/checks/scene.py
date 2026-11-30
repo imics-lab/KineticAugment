@@ -6,15 +6,19 @@ numbers, never by calling the entry or its helpers: a reflection and a mirror pe
 the mirror, a Kabsch fit for the view, pairwise distances for the scale and the uncentre, and a
 projection-free measure of the image shift. The permutation tables (`FACE_MIRROR`) and
 `blendshape_mirror` are used as data; the pose table is written out below, so the pose half of the
-mirror check also cross-checks `POSE_MIRROR`.
+mirror check also cross-checks `POSE_MIRROR`. The mirror also gets a blacklist check: a gloss on
+the profile's blacklist file (read here as YAML data) must never be mirrored.
 
 Hands are compared only where they are valid and finite on both sides, so a hand missing on some
 frames neither fails nor counts. Image-space checks need a camera and are NOT EVALUATED without.
 """
 
+from functools import lru_cache
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+import yaml
 
 from ...augmentations.face_mirror import FACE_MIRROR
 from ...augmentations.outputs import blendshape_mirror
@@ -145,11 +149,77 @@ def _reflect(points: np.ndarray, centre_x: float) -> np.ndarray:
     return out
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+@lru_cache(maxsize=None)
+def _blacklist_table(path: str) -> Dict[str, str]:
+    """{gloss (lower case): category} read from the blacklist YAML, as data."""
+    config = yaml.safe_load(Path(path).read_text())
+    return {
+        str(gloss).lower(): str(category)
+        for category, entry in config["categories"].items()
+        for gloss in entry["glosses"]
+    }
+
+
+def check_mirror_blacklist(snapshot: StepSnapshot, ctx: CheckContext) -> CheckResult:
+    """A blacklisted gloss is never mirrored and its block names the right category.
+
+    The gloss comes from the clip before the step, the list from the profile's `blacklist` file
+    (read here as data, not through the entry's lookup). An allowed gloss must not be blocked.
+    No gloss is REVIEW: the clip could not be screened. `blacklist: null` is NOT EVALUATED.
+    """
+    name = f"{snapshot.name}.blacklist"
+    ranges = ctx.ranges or {}
+    if "blacklist" not in ranges:
+        return _not_evaluated(name, "the profile ranges carry no blacklist setting")
+    setting = ranges["blacklist"]
+    if setting is None:
+        return _not_evaluated(name, "blacklist turned off in the profile (blacklist: null)")
+    path = Path(setting)
+    path = path if path.is_absolute() else _REPO_ROOT / path
+    if not path.is_file():
+        return _not_evaluated(name, f"blacklist file not found: {setting}")
+    try:
+        table = _blacklist_table(str(path))
+    except Exception as exc:  # unreadable list: the clip cannot be screened
+        return _not_evaluated(name, f"blacklist {setting} could not be read: {exc!r}")
+    draw = snapshot.draw or {}
+    mirrored, blocked = bool(draw.get("mirror")), draw.get("blocked")
+    gloss = getattr(snapshot.before, "gloss", None)
+    if not gloss:
+        if blocked:
+            return CheckResult(name, Status.FAIL, reason=f"blocked ({blocked}) without a gloss")
+        return CheckResult(
+            name, Status.REVIEW, reason=f"gloss unknown: not screened against {setting}"
+        )
+    problems: List[str] = []
+    if draw.get("blacklist") == "gloss_unknown":
+        problems.append(f"draw records gloss_unknown but the clip's gloss is '{gloss}'")
+    category = table.get(gloss.lower())
+    if category is None:
+        if blocked:
+            problems.append(f"'{gloss}' is not on {setting} but the mirror was blocked ({blocked})")
+        note = None
+    else:
+        if mirrored:
+            problems.append(f"'{gloss}' is blacklisted ({category}) but the clip was mirrored")
+        if blocked != f"blacklist:{category}":
+            expected = f"blacklist:{category}"
+            problems.append(f"'{gloss}' block recorded as {blocked!r}, expected {expected}")
+        note = f"'{gloss}' is blacklisted ({category}); mirror withheld"
+    if problems:
+        return CheckResult(name, Status.FAIL, reason="; ".join(problems))
+    return CheckResult(name, Status.PASS, reason=note)
+
+
 def check_mirror(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
+    results = [check_mirror_blacklist(snapshot, ctx)]
     name = f"{snapshot.name}.reflection"
     before, after, skip = _pair(snapshot, name)
     if skip is not None:
-        return [skip]
+        return results + [skip]
     mirrored = bool(snapshot.draw["mirror"])
     cx = float(np.asarray(ctx.pivot, dtype=np.float64)[0])
 
@@ -189,7 +259,7 @@ def check_mirror(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]
         if not np.array_equal(getattr(after, mask), getattr(before, mask)):
             problems.append(f"{mask} changed")
     status = Status.FAIL if problems else Status.PASS
-    return [
+    return results + [
         CheckResult(
             name, status, worst, "m", EXACT_TOL, reason="; ".join(problems) if problems else None
         )

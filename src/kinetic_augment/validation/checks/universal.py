@@ -27,6 +27,19 @@ def outputs_pair(snapshot: StepSnapshot) -> Tuple[Optional[ClipOutputs], Optiona
     return before, after
 
 
+_OTHER_SIDE = {"left_hand": "right_hand", "right_hand": "left_hand"}
+
+
+def swaps_sides(snapshot: StepSnapshot) -> bool:
+    """A mirror step that mirrored relabels left and right, so each side came from the other."""
+    return snapshot.name == "scene.mirror" and bool((snapshot.draw or {}).get("mirror"))
+
+
+def source_part(snapshot: StepSnapshot, part: str) -> str:
+    """The part of the step's input that `part` of its output came from."""
+    return _OTHER_SIDE.get(part, part) if swaps_sides(snapshot) else part
+
+
 def _not_evaluated(name: str, reason: str) -> CheckResult:
     return CheckResult(name, Status.NOT_EVALUATED, reason=reason)
 
@@ -95,6 +108,8 @@ def missingness(snapshot: StepSnapshot, may_invalidate: Sequence[str]) -> List[C
         ]
     for attr in ("hand_valid", "face_valid", "body_ok"):
         b = np.asarray(getattr(before, attr), dtype=bool)
+        if attr == "hand_valid" and swaps_sides(snapshot):
+            b = b[:, ::-1]  # compare each output side with the input side it came from
         a = np.asarray(getattr(after, attr), dtype=bool)
         gained = int((a & ~b).sum())
         lost = int((b & ~a).sum())
@@ -129,7 +144,7 @@ def coverage(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
         if total == 0:
             absent_before = False
             if before is not None:
-                b_pts, b_valid = part_points(before, part, "image")
+                b_pts, b_valid = part_points(before, source_part(snapshot, part), "image")
                 absent_before = b_pts is not None and not bool(b_valid.any())
             results.append(
                 _not_evaluated(name, "part absent in source" if absent_before else "no valid points")
@@ -141,7 +156,7 @@ def coverage(snapshot: StepSnapshot, ctx: CheckContext) -> List[CheckResult]:
         counts = None
         comparable = before is not None and len(before.times_s) == len(after.times_s)
         if comparable:
-            b_points, b_valid = part_points(before, part, "image")
+            b_points, b_valid = part_points(before, source_part(snapshot, part), "image")
             if b_points is not None:
                 newly = valid & ~inside & b_valid & _in_frame(b_points)
                 counts = newly.sum(axis=1)

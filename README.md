@@ -334,7 +334,10 @@ the worst of its checks: PASS, NOT EVALUATED (a check could not measure, never a
 human should look) or FAIL (exit code 1). PASS means each augmentation did what it claims; it does
 not mean the sample is good for training. `summary.md` reports each entry's own checks apart from
 the universal checks (range, missingness, coverage, untouched parts) and lists every NOT EVALUATED
-and REVIEW result by check and reason. See `src/kinetic_augment/validation/`.
+and REVIEW result by check and reason. The mirror's `blacklist` check FAILs a sample whose gloss
+is on the profile's blacklist (`configs/mirror_blacklist.yaml`, read at validation time) yet was
+mirrored, and REVIEWs a clip with no known gloss, since it could not be screened. See
+`src/kinetic_augment/validation/`.
 
 ## Augmentation Lab
 

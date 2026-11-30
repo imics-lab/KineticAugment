@@ -39,7 +39,8 @@ def _rotate_y(points, degrees, pivot):
 
 @pytest.mark.parametrize("name,draw", PASSING)
 def test_scene_entries_pass(name, draw):
-    snapshot, ctx = make_snapshot(name, draw_overrides=draw)
+    clip = synthetic_clip().replace(gloss="book")  # a known gloss that is not blacklisted
+    snapshot, ctx = make_snapshot(name, clip=clip, draw_overrides=draw)
     results = checks.run_step(snapshot, ctx)
     assert not [r for r in results if r.status == Status.FAIL], results
     own = checks.CHECKS[name].check(snapshot, ctx)
@@ -198,3 +199,87 @@ def test_uncentre_missing_image_shift_fails():
     result = _check(bad, ctx)["image_shift"]
     assert result.status == Status.FAIL
     assert "no image_shift recorded" in result.reason
+
+
+# --------------------------------------------------------------------------- mirror blacklist
+
+
+def _blacklist(snapshot, ctx):
+    return _check(snapshot, ctx)["blacklist"]
+
+
+def test_mirror_blacklisted_gloss_is_blocked():
+    snapshot, ctx = make_snapshot("scene.mirror", clip=synthetic_clip().replace(gloss="Left"))
+    assert snapshot.draw["mirror"] is False
+    result = _blacklist(snapshot, ctx)
+    assert result.status == Status.PASS, result
+
+
+def test_mirror_blacklisted_gloss_mirrored_fails():
+    clip = synthetic_clip().replace(gloss="left")
+    snapshot, ctx = make_snapshot("scene.mirror", clip=clip, draw_overrides={"mirror": True})
+    result = _blacklist(snapshot, ctx)
+    assert result.status == Status.FAIL
+    assert "left" in result.reason and "absolute_side" in result.reason
+
+
+def test_mirror_blacklisted_gloss_wrong_category_fails():
+    snapshot, ctx = make_snapshot("scene.mirror", clip=synthetic_clip().replace(gloss="heart"))
+    wrong = {**snapshot.draw, "blocked": "blacklist:absolute_side"}
+    bad = dataclasses.replace(snapshot, draw=wrong)
+    assert _blacklist(bad, ctx).status == Status.FAIL
+
+
+def test_mirror_allowed_gloss_blocked_fails():
+    snapshot, ctx = make_snapshot("scene.mirror", clip=synthetic_clip().replace(gloss="book"))
+    bad = dataclasses.replace(
+        snapshot, draw={**snapshot.draw, "mirror": False, "blocked": "blacklist:caution"}
+    )
+    assert _blacklist(bad, ctx).status == Status.FAIL
+
+
+def test_mirror_allowed_gloss_passes():
+    clip = synthetic_clip().replace(gloss="book")
+    snapshot, ctx = make_snapshot("scene.mirror", clip=clip, draw_overrides={"mirror": True})
+    assert _blacklist(snapshot, ctx).status == Status.PASS
+
+
+def test_mirror_unknown_gloss_is_review():
+    snapshot, ctx = make_snapshot("scene.mirror", draw_overrides={"mirror": True})
+    assert snapshot.before.gloss is None
+    result = _blacklist(snapshot, ctx)
+    assert result.status == Status.REVIEW
+    assert "gloss" in result.reason
+
+
+def test_mirror_blacklist_off_is_not_evaluated():
+    snapshot, ctx = make_snapshot(
+        "scene.mirror",
+        clip=synthetic_clip().replace(gloss="left"),
+        ranges_overrides={"blacklist": None},
+    )
+    result = _blacklist(snapshot, ctx)
+    assert result.status == Status.NOT_EVALUATED
+    assert result.reason
+
+
+def test_mirror_blacklist_checked_without_outputs():
+    clip = synthetic_clip().replace(gloss="left")
+    snapshot, ctx = make_snapshot("scene.mirror", clip=clip, draw_overrides={"mirror": True})
+    bare = dataclasses.replace(snapshot, before_outputs=None, after_outputs=None)
+    assert _blacklist(bare, ctx).status == Status.FAIL
+
+
+def test_mirror_universal_checks_follow_the_side_swap():
+    """A mirror relabels the hands: one absent hand must not read as gained or lost validity."""
+    clip = synthetic_clip().replace(gloss="book")
+    hand_valid = clip.hand_valid.copy()
+    hand_valid[:, 0] = False  # the left hand is never detected
+    clip = clip.replace(hand_valid=hand_valid)
+    snapshot, ctx = make_snapshot("scene.mirror", clip=clip, draw_overrides={"mirror": True})
+    results = {r.name: r for r in checks.run_step(snapshot, ctx)}
+    assert results["scene.mirror.missingness"].status == Status.PASS, results
+    left = results["scene.mirror.coverage.left_hand"]
+    assert left.status in (Status.PASS, Status.REVIEW), left
+    right = results["scene.mirror.coverage.right_hand"]
+    assert right.status == Status.NOT_EVALUATED and right.reason == "part absent in source"
