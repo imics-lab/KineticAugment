@@ -50,5 +50,6 @@ Run from the repo root.
 | `view_round_trip.py` | Renders per-clip videos of the V1 round trip: input vs SMPL-X reconstruction, joints coloured by error, error-over-time strip |
 | `visualize_hand_round_trip.py` | Fits the V1.2 hands on the pilot clips and draws how they are detected and how the MANO / SMPL-X round trip looks |
 | `augment_week4_trials.py` | Week-4 visual trial: runs each enabled profile entry alone (probability 1) plus the whole profile on cached clips, renders one front-view panel per run over the base in grey, and writes the per-run draws, fallbacks and `report.measure` values to JSON |
+| `adl_objects/` | Object and contact experiments on the ETRI activity clips (SAM 2, Depth Anything V2); runs in `.venv-objects`; see its `index.md` |
 | `legacy/` | **Legacy.** Phase smoke scripts and old renderers |
 | `index.md` | This index |

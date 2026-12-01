@@ -258,5 +258,8 @@ docs/Resume_Handoff.md
 
 # Hands23 detector: isolated venv and third-party checkout (scripts/run_hands23.py)
 /.venv-hands23
+
+# Object/contact experiments venv (scripts/adl_objects/): SAM 2 + Depth Anything V2
+/.venv-objects
 /external/*
 !/external/index.md
