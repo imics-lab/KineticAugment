@@ -1,0 +1,123 @@
+"""Tests for the Phase 2b comparison script's helpers (synthetic data only)."""
+
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+from run_fixer_comparison import (  # noqa: E402
+    ALL_CONFIGS,
+    build_parser,
+    dtw_distance,
+    flicker_count,
+    log_counts,
+    parse_configs,
+    pool_rows,
+)
+
+from kinetic_augment.generation.frames import Frame  # noqa: E402
+
+
+def _frame(left: bool, right: bool) -> Frame:
+    return Frame(
+        body=np.zeros((33, 3)),
+        body_valid=np.ones(33, bool),
+        hands=np.zeros((2, 21, 3)),
+        hand_valid=np.array([left, right]),
+    )
+
+
+def test_defaults_and_config_selection():
+    args = build_parser().parse_args([])
+    assert args.configs == ALL_CONFIGS
+    assert args.max_clips == 24 and args.guide_scale == 1.0
+    assert args.limits == Path("configs/generation_limits_v2.yaml")
+    args = build_parser().parse_args(["--configs", "new_none,new_C", "--max-clips", "1"])
+    assert args.configs == ["new_none", "new_C"] and args.max_clips == 1
+
+
+def test_unknown_config_rejected():
+    with pytest.raises(argparse.ArgumentTypeError):
+        parse_configs("new_none,bogus")
+
+
+def test_dtw_identical_is_zero_and_symmetric():
+    rng = np.random.default_rng(0)
+    a, b = rng.normal(size=(12, 6, 3)), rng.normal(size=(9, 6, 3))
+    assert dtw_distance(a, a) == 0.0
+    assert dtw_distance(a, b) == pytest.approx(dtw_distance(b, a))
+    assert dtw_distance(a, b) > 0
+
+
+def test_dtw_tolerates_nan_and_time_warp():
+    a = np.linspace(0, 1, 10)[:, None, None] * np.ones((10, 2, 3))
+    slow = np.repeat(a, 2, axis=0)
+    assert dtw_distance(a, slow) == pytest.approx(0.0)
+    b = a.copy()
+    b[3] = np.nan
+    assert np.isfinite(dtw_distance(a, b))
+
+
+def test_flicker_counts_presence_changes_from_last_seed_frame():
+    frames = [_frame(True, False)] * 2  # k = 2 seed frames, last has the left hand
+    frames += [_frame(True, False), _frame(False, False), _frame(True, True), _frame(True, True)]
+    # left: on->on->off->on->on = 2 changes; right: off->off->off->on->on = 1
+    assert flicker_count(frames, 2) == 3
+    assert flicker_count([_frame(True, True)] * 5, 2) == 0
+
+
+def test_log_counts():
+    log = [
+        {"unchecked": True, "violations": [], "passes_after_fix": None, "seconds": 1.0},
+        {"unchecked": False, "violations": [], "passes_after_fix": None, "seconds": 1.0},
+        {"unchecked": False, "violations": [1], "passes_after_fix": True, "seconds": 1.0},
+        {"unchecked": False, "violations": [1], "passes_after_fix": False, "seconds": 1.0},
+    ]
+    assert log_counts(log, True) == (3, 2, 1, 2, 4.0)
+    assert log_counts(log, False)[3] == 0
+
+
+def _row(checked, flagged, failed, fixes, jitter, seconds=1.0, n=10, tries=(0, 0), fb=0):
+    return {
+        "checked": checked,
+        "flagged": flagged,
+        "failed_after": failed,
+        "fixes": fixes,
+        "jitter": jitter,
+        "bone_cv": 0.1,
+        "arm_growth": 1.0,
+        "hand_present": 0.5,
+        "flicker": 2,
+        "dtw": None,
+        "seconds": seconds,
+        "n_generated": n,
+        "tries_sum": tries[0],
+        "tries_n": tries[1],
+        "fallbacks": fb,
+    }
+
+
+def test_pool_rows_weights_rates_by_frames_and_means_clip_metrics():
+    rows = [
+        _row(10, 4, 1, 4, 2.0, seconds=5.0, n=10, tries=(8, 4), fb=1),
+        _row(30, 6, 3, 6, 4.0, seconds=15.0, n=30, tries=(6, 6), fb=2),
+    ]
+    p = pool_rows(rows)
+    assert p["clips"] == 2
+    assert p["raw_flag_rate"] == pytest.approx(10 / 40)
+    assert p["after_fix_failure_rate"] == pytest.approx(4 / 40)
+    assert p["fixes_per_clip"] == 5.0
+    assert p["jitter"] == pytest.approx(3.0)
+    assert p["seconds_per_frame"] == pytest.approx(0.5)
+    assert p["mean_tries"] == pytest.approx(14 / 10)
+    assert p["fallback_share"] == pytest.approx(3 / 10)
+    assert p["nearest_train_dtw"] is None
+
+
+def test_pool_rows_without_fixes_has_no_fallback_share():
+    p = pool_rows([_row(10, 2, 2, 0, 1.0)])
+    assert p["fallback_share"] is None and p["mean_tries"] is None
