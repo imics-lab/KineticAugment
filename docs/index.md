@@ -15,6 +15,7 @@
 | `augmentation-evidence/` | Source-level evidence notes behind `Augmentation_Grounding.md` (sign linguistics, SLR augmentation literature) and the tolerance report with its notes, each claim with URL and verification label |
 | `ETRI_Full_Body_Round_Trip.md` | Full-mode round trip on the four ETRI clips: arm quality bar before/after, group errors, why the arms drifted, the full-mode shape and translation fixes |
 | `ETRI_Hands23_vs_MediaPipe.md` | Hands23 vs MediaPipe (Hands and the object detector) for hands and held objects on the four ETRI sample clips; why Hands23 replaced the object detector |
+| `ETRI_Object_Contact_Experiments.md` | Object localisation, depth, 3D object, contact and body-correction experiments on four ETRI clips: methods, numbers, verdicts, what to use, limitations and the owner review items |
 | `GLOSSARY.md` | Defines terminology used throughout the framework documentation |
 | `Generation_Loop_Phase1.md` | Phase 1 results for the generate–check–fix loop: calibration false-positive rate, stand-in recall and repair numbers, targets met, findings and next steps |
 | `Mirror_Unsafe_Signs.md` | Which signs cannot be mirrored (absolute-direction glosses, HEART by caution), the blacklist, and a check of our 334 clips (all 39 glosses safe) |
@@ -39,6 +40,6 @@
 | `augmentation-lab.md` | The Augmentation Lab: share mode and full mode, building the zip, and using saved settings |
 | `media/` | Images and placeholder assets referenced by documentation |
 | `research-guide/` | Source-grounded research onboarding, verification status, and practical learning roadmap |
-| `superpowers/` | Design specs (`specs/`) |
+| `superpowers/` | Design specs (`specs/`) and implementation plans (`plans/`) |
 | `legacy/` | **Legacy.** Outdated original architecture, catalogue and roadmap docs |
 | `index.md` | This index |
