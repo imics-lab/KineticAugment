@@ -45,8 +45,8 @@ def test_fill_boxes_interpolates_short_gap_only():
 
 def test_fill_boxes_gap_of_exactly_max_is_filled():
     b = np.full((5, 4), NAN)
-    b[0] = 0
-    b[4] = 4
+    b[0] = [0, 0, 10, 10]
+    b[4] = [4, 4, 14, 14]
     assert not np.isnan(ob.fill_boxes(b, max_gap=3)).any()
     assert np.isnan(ob.fill_boxes(b, max_gap=2)[1:4]).all()
 
@@ -109,3 +109,107 @@ def test_pack_unpack_roundtrip():
     packed = ob.pack_masks(m)
     assert packed.dtype == np.uint8 and packed.shape == (3, (7 * 9 + 7) // 8)
     assert np.array_equal(ob.unpack_masks(packed, (7, 9)), m)
+
+
+# ---- fix round 1: split rule, prompts, person filter, negatives, leak
+
+
+def test_fill_refuses_distant_gap_ends():
+    b = np.full((6, 4), NAN)
+    b[0] = [0, 0, 10, 10]
+    b[5] = [500, 500, 510, 510]  # jump far above 1.5 x diagonal
+    out = ob.fill_boxes(b, max_gap=15)
+    assert np.isnan(out[1:5]).all()
+
+
+def test_fill_refuses_big_area_change():
+    b = np.full((6, 4), NAN)
+    b[0] = [0, 0, 10, 10]
+    b[5] = [0, 0, 100, 100]  # 100x area
+    assert np.isnan(ob.fill_boxes(b, max_gap=15)[1:5]).all()
+
+
+def test_o2_runs_split_on_adjacent_area_jump():
+    b = np.full((8, 4), NAN)
+    b[0:4] = [0, 0, 10, 10]
+    b[4:8] = [0, 0, 100, 100]  # adjacent frames, 100x area: split, no gap
+    o2, runs = ob.build_o2_runs(b)
+    assert runs == [(0, 4), (4, 8)]
+    assert np.allclose(o2[0:4, 2], 10) and np.allclose(o2[4:8, 2], 100)
+
+
+def test_o2_runs_default_matches_build_o2():
+    b = np.full((20, 4), NAN)
+    b[0:3] = [0, 0, 10, 10]
+    b[8:10] = [1, 1, 11, 11]
+    o2, runs = ob.build_o2_runs(b)
+    assert runs == [(0, 10)]
+    assert np.allclose(o2, ob.build_o2(b), equal_nan=True)
+
+
+def test_prompt_frames_first_chunk_start_and_every_tenth_o1():
+    o1 = np.zeros(40, bool)
+    o1[[0, 1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 20, 25]] = True
+    got = ob.prompt_frames(o1, 0, 30, chunk=250, every=10)
+    # O1 frames in order: k=0 -> t0, k=10 -> t13 (indices 0,1,2,5,...)
+    order = np.nonzero(o1[:30])[0]
+    assert got == [(int(order[0]), True), (int(order[10]), True)]
+
+
+def test_prompt_frames_chunk_start_without_o1_uses_o2():
+    o1 = np.zeros(10, bool)
+    o1[5] = True
+    got = ob.prompt_frames(o1, 0, 10, chunk=250, every=10)
+    assert got[0] == (0, False)
+    assert got == [(0, False), (5, True)]
+
+
+def test_prompt_frames_second_chunk_restarts():
+    o1 = np.ones(300, bool)
+    got = ob.prompt_frames(o1, 0, 300, chunk=250, every=10)
+    assert (250, True) in got and (0, True) in got and (10, True) in got
+
+
+def test_is_person_like_by_iou_and_area():
+    person = (0, 0, 100, 200)
+    assert ob.is_person_like((5, 5, 95, 195), person)  # iou high
+    assert ob.is_person_like((0, 0, 100, 90), person)  # area 9000 > 0.4 * 20000 = 8000
+    assert not ob.is_person_like((10, 10, 40, 40), person)
+    assert not ob.is_person_like((10, 10, 40, 40), None)
+
+
+def test_person_box_from_pose():
+    pose = np.zeros((33, 3))
+    vis = np.zeros(33)
+    pose[0, :2] = [0.4, 0.2]
+    pose[5, :2] = [0.6, 0.8]
+    pose[7, :2] = [0.0, 0.0]  # invisible, ignored
+    vis[[0, 5]] = 0.9
+    assert ob.person_box(pose, vis, min_points=2) == (0.4, 0.2, 0.6, 0.8)
+    assert ob.person_box(pose, vis, min_points=3) is None
+
+
+def test_negative_points_outside_box_only():
+    pose = np.zeros((33, 2))
+    vis = np.ones(33)
+    pose[11] = [50, 50]  # inside the box
+    pose[12] = [500, 500]  # outside
+    pose[23] = [20, 900]
+    pts = ob.negative_points(pose, vis, (0, 0, 100, 100), rows=(11, 12, 23))
+    assert pts.shape == (2, 2)
+    assert {tuple(p) for p in pts.tolist()} == {(500.0, 500.0), (20.0, 900.0)}
+    vis[12] = 0.1
+    assert len(ob.negative_points(pose, vis, (0, 0, 100, 100), rows=(11, 12, 23))) == 1
+
+
+def test_boxes_to_mask_and_leak_fraction():
+    boxes = np.array([[0.0, 0.0, 4.0, 2.0]])  # pixels at the mask scale already
+    ex = ob.boxes_to_mask(boxes, (4, 8), 1.0)
+    assert ex.sum() == 8 and ex[:2, :4].all()
+    mask = np.zeros((4, 8), bool)
+    mask[:, 2:6] = True  # 16 px
+    sil = np.zeros((4, 8), bool)
+    sil[:, 0:4] = True  # silhouette covers columns 0..3
+    # mask inside sil: columns 2,3 (8 px); minus hand box rows 0-1 cols 2,3 (4 px) -> 4
+    assert ob.leak_fraction(mask, sil, ex) == pytest.approx(4 / 16)
+    assert np.isnan(ob.leak_fraction(np.zeros((4, 8), bool), sil, ex))
