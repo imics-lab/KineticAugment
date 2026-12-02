@@ -19,6 +19,7 @@ Run with `pytest tests/` from the repo root.
 | `test_run_hands23.py` | Tests the Hands23 runner's output helpers: crop-to-frame boxes, held and second objects, per-clip counts |
 | `test_run_standin_loop.py` | Tests the stand-in loop script: deterministic clip choice and a one-clip teacher-mode smoke run (needs SMPL-X) |
 | `test_contact.py` | Hands23 contact track, side matching, window rule, take/mirror, labelled comparison and labels file (pure numpy) |
+| `test_objects.py` | Tests for the object track helpers (IoU, mask to box, gap fill and smoothing, jitter, area CV, mask packing) |
 | `test_converter.py` | Tests the V1 converter contract and its round trip through SMPL-X |
 | `test_extract_world_landmarks.py` | Tests that a clip's extracted landmarks do not depend on the clip processed before it |
 | `face_assets.py` | Skip marks and paths for the licensed FLAME assets and the MediaPipe face assets |
