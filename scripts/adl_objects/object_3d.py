@@ -24,6 +24,7 @@ import cv2
 import numpy as np
 
 from kinetic_augment.augmentations import object3d as o3
+from kinetic_augment.augmentations.contact import match_sides
 from kinetic_augment.augmentations.objects import track_runs, unpack_masks
 from kinetic_augment.body_model.assembly import global_rotations, pose_mesh
 from kinetic_augment.body_model.face_pipeline import load_face_models
@@ -35,6 +36,12 @@ VIDEOS = DATA / "raw/sample/videos"
 W, H = 480, 270
 CLIPS = (1, 10, 24, 29)
 WRISTS = {"left": 20, "right": 21}
+SIDE_NAMES = ("left", "right")
+POSE_WRISTS = (15, 16)  # MediaPipe pose left / right wrist
+MIRROR_DIAGONALS = 3.0  # object further than this many hand-box diagonals from both wrists
+MIRROR_FRACTION = 0.5
+MIN_ROT_OBSERVED = 0.5
+KNOWN_MIRROR_CLIPS = (10,)  # Hands23 tracks the reflection in the bathroom mirror (reviewed by eye)
 MIN_TRACK = 5
 MIN_SIL = 200
 MIN_POINTS = 30
@@ -49,6 +56,25 @@ THRESH = {
     "r4_trans_std_mm": {"works": 30.0, "fails": 60.0},
     "r4_rot_std_deg": {"works": 20.0, "fails": 45.0},
 }
+NOTES = [
+    "Depth model z ~ a*inv + b linearises 1/(D + z): it assumes the object's depth span is small"
+    " relative to the subject distance (D). Fine for a hand-sized object at a few metres, wrong"
+    " for large or very near objects.",
+    "Frames whose fitted slope has the wrong sign (a >= 0) are dropped. This biases the residuals"
+    " of the surviving frames favourably: the reported alignment residual is for frames where the"
+    " fit happened to agree with the body, not for all frames.",
+    "The local rotation of wrist joints 20 and 21 is exactly zero on most grasp frames (hand_valid"
+    " is about 0 to 8 percent), so the wrist frame used by R1 and R4 is mostly the elbow chain's"
+    " orientation: forearm twist and hand orientation are unobserved. R1 and R4 get 'needs owner"
+    " review' where the non-zero fraction of in-grasp frames is below 0.5. Cloth and garments are"
+    " also not rigid, so a rigid hand-relative pose is the wrong model for them regardless.",
+    "The grasping wrist of a track is the majority nearest-pose-wrist side over its frames"
+    " (contact.match_sides), not the Hands23 side label; per-frame matching inside a track would"
+    " make the R1 offset incoherent. Mismatch rates are reported per clip and per track.",
+    "R1 is scored on in-grasp frames (Hands23 object_contact), like R4, with the all-frames"
+    " numbers kept as secondary fields. Verdicts do not read 'works' when the reference R2"
+    " centroid fails or the track is a mirror reflection.",
+]
 SKIN = np.array([150, 170, 200], float)
 LIGHT = np.array([0.3, -0.5, -1.0]) / np.linalg.norm([0.3, -0.5, -1.0])
 YELLOW, MAGENTA = (0, 220, 255), (255, 0, 255)
@@ -122,13 +148,62 @@ def smooth_cylinder(cyls):
     return c, ax, rad, hl
 
 
-def process_run(ctx, side, src, run, fit_mode, masks):
+def hands23_sides(clip, fit, T):
+    """Per frame and Hands23 label side: the anatomical side by nearest pose wrist.
+
+    Reuses ``contact.match_sides`` (greedy box-centre to wrist distance, as ``contact.py`` does).
+    Returns (match (T, 2) int, -1 where unmatched; box diagonal in px (T, 2); wrist px (T, 2, 2);
+    frame size; clip-level mismatch stats).
+    """
+    j = json.loads((DATA / f"hands23/{clip}_RGB_hands23.json").read_text())
+    size = (float(j["width"]), float(j["height"]))
+    wr = np.asarray(fit["pose_image"][:, list(POSE_WRISTS), :2], float) * size
+    ok = np.asarray(fit["pose_observed"][:, list(POSE_WRISTS)], bool) & np.isfinite(wr).all(2)
+    match = np.full((T, 2), -1, int)
+    diag = np.full((T, 2), np.nan)
+    n_match = n_mis = 0
+    for t, fr in enumerate(j["frames"][:T]):
+        if not fr or not fr.get("hands"):
+            continue
+        hands = fr["hands"]
+        for h, sd in zip(hands, match_sides(hands, wr[t], ok[t], size)):
+            if h.get("side") not in SIDE_NAMES:
+                continue
+            lab = SIDE_NAMES.index(h["side"])
+            x0, y0, x1, y1 = h["box"]
+            if np.isnan(diag[t, lab]):
+                diag[t, lab] = np.hypot((x1 - x0) * size[0], (y1 - y0) * size[1])
+            if sd is None:
+                continue
+            n_match += 1
+            n_mis += int(sd != lab)
+            if match[t, lab] < 0:
+                match[t, lab] = sd
+    stats = {
+        "matched_detections": n_match,
+        "mismatched_detections": n_mis,
+        "mismatch_rate": n_mis / n_match if n_match else None,
+    }
+    return match, diag, np.where(ok[..., None], wr, np.nan), size, stats
+
+
+def choose_wrist(match, lab, run):
+    """Grasping wrist for a track: majority nearest-wrist side over its frames (label side if none)."""
+    m = match[run[0] : run[1] + 1, lab]
+    m = m[m >= 0]
+    if len(m) == 0:
+        return lab, 0.0
+    wside = int(np.bincount(m, minlength=2).argmax())
+    return wside, float((m != wside).mean())
+
+
+def process_run(ctx, side, wside, src, run, fit_mode, masks):
     """Everything for one track (frames run[0]..run[1]) under one depth-fit mode."""
     t0, t1 = run
     ts = np.arange(t0, t1 + 1)
     n = len(ts)
     cam = ctx["cam"]
-    Rw, pw = ctx["wrist_rot"][side], ctx["wrist_pos"][side]
+    Rw, pw = ctx["wrist_rot"][wside], ctx["wrist_pos"][wside]
     cents = np.full((n, 3), np.nan)
     clouds, boxes, cyls = [None] * n, [None] * n, [None] * n
     for i, t in enumerate(ts):
@@ -149,6 +224,23 @@ def process_run(ctx, side, src, run, fit_mode, masks):
         cyls[i] = o3.fit_cylinder(pts)
     valid = np.isfinite(cents).all(1)
     res = {"ts": ts, "valid": valid, "cents": cents, "clouds": clouds, "boxes": boxes}
+    # is the local wrist rotation in the fit non-zero (observed)? exactly zero means unobserved
+    lab = SIDE_NAMES.index(side)
+    res["rot_obs"] = ctx["wrist_rot_nz"][wside][ts]
+    # mirror-reflection test: object centroid in the image further than MIRROR_DIAGONALS
+    # hand-box diagonals from BOTH pose wrists
+    far = np.full(n, np.nan)
+    fw, fh = ctx["frame_wh"]
+    for i, t in enumerate(ts):
+        rr, cc = np.nonzero(masks[t])
+        d = ctx["diag"][t, lab]
+        if len(rr) == 0 or not np.isfinite(d) or d <= 0:
+            continue
+        c = np.array([cc.mean() * fw / W, rr.mean() * fh / H])
+        dist = np.linalg.norm(ctx["wr_px"][t] - c, axis=1)
+        if np.isfinite(dist).any():
+            far[i] = float(np.nanmin(dist) > MIRROR_DIAGONALS * d)
+    res["mirror_frac"] = float(np.nanmean(far)) if np.isfinite(far).any() else float("nan")
     if valid.sum() < 1:
         return res
     # R1: offset in the wrist frame from the first 5 valid frames of the track
@@ -162,7 +254,7 @@ def process_run(ctx, side, src, run, fit_mode, masks):
     off_t = np.median(cents[first] - pw[ts[first]], 0)
     dt = (pw[ts] + off_t) - cents
     # diagnostic: the same rigid carry anchored to the OTHER wrist (tests the left/right mapping)
-    ow = "right" if side == "left" else "left"
+    ow = "right" if wside == "left" else "left"
     Ro, po = ctx["wrist_rot"][ow], ctx["wrist_pos"][ow]
     loc_o = np.array([o3.to_wrist_frame(cents[i], Ro[ts[i]], po[ts[i]]) for i in first])
     off_o = np.nanmedian(loc_o, 0)
@@ -261,19 +353,20 @@ def track_metrics(res, fit_mode):
         "r1_delayed": res["r1_delayed"],
         "r4_frames_used": used,
     }
-    for k in (
-        "r1_dist_mm",
-        "r1_xy_mm",
-        "r1_z_mm",
-        "static_dist_mm",
-        "r1t_dist_mm",
-        "r1o_dist_mm",
-        "iou_box",
-        "iou_cyl",
-        "iou_ceiling",
-    ):
+    # R1 (carried along during contact) is scored on the in-grasp frames `sel`, like R4; the
+    # all-valid-frames numbers are kept as secondary `_all` fields.
+    for k in ("r1_dist_mm", "r1_xy_mm", "r1_z_mm", "static_dist_mm", "r1t_dist_mm", "r1o_dist_mm"):
+        x = res[k][sel]
+        m[k + "_median"] = float(np.nanmedian(x)) if len(x) else None
+    for k in ("r1_dist_mm", "r1_xy_mm", "r1_z_mm"):
+        x = res[k][v]
+        m[k + "_all_median"] = float(np.nanmedian(x)) if len(x) else None
+    for k in ("iou_box", "iou_cyl", "iou_ceiling"):
         x = res[k][v]
         m[k + "_median"] = float(np.nanmedian(x)) if len(x) else None
+    m["n_sel"] = int(sel.sum())
+    m["wrist_rot_observed_fraction"] = float(res["rot_obs"][sel].mean()) if sel.any() else None
+    m["mirror_fraction"] = res["mirror_frac"]
     m["r4_raw"] = rigidity_of(res["r4_raw"], sel)
     m["r4_smooth"] = rigidity_of(res["r4_smooth"], sel)
     cw = res["cents"][sel]
@@ -315,6 +408,13 @@ def med(vals):
     return float(np.median(vals)) if vals else None
 
 
+def wavg(vals, weights):
+    pairs = [(v, w) for v, w in zip(vals, weights) if v is not None and np.isfinite(v) and w > 0]
+    if not pairs:
+        return None
+    return float(np.average([p[0] for p in pairs], weights=[p[1] for p in pairs]))
+
+
 def summarise(tm_list, runs_res):
     """Pool per-track metrics into one (clip, side, src) summary."""
     tms = [m for m in tm_list if m]
@@ -328,6 +428,12 @@ def summarise(tm_list, runs_res):
         "r1_r2_dist_mm_median": med([m["r1_dist_mm_median"] for m in tms]),
         "r1_r2_xy_mm_median": med([m["r1_xy_mm_median"] for m in tms]),
         "r1_r2_z_mm_median": med([m["r1_z_mm_median"] for m in tms]),
+        "r1_r2_dist_all_frames_mm_median": med([m["r1_dist_mm_all_median"] for m in tms]),
+        "wrist_rotation_observed_fraction": wavg(
+            [m["wrist_rot_observed_fraction"] for m in tms], [m["n_sel"] for m in tms]
+        ),
+        "mirror_fraction": wavg([m["mirror_fraction"] for m in tms], w),
+        "side_mismatch_rate": wavg([m["side_mismatch"] for m in tms], [m["n_frames"] for m in tms]),
         "static_dist_mm_median": med([m["static_dist_mm_median"] for m in tms]),
         "r1_other_wrist_dist_mm_median": med([m["r1o_dist_mm_median"] for m in tms]),
         "r1_trans_only_dist_mm_median": med([m["r1t_dist_mm_median"] for m in tms]),
@@ -347,6 +453,39 @@ def summarise(tm_list, runs_res):
     return s
 
 
+def _caveat(out, key, summ, r2_label, needs_rot, needs_r2):
+    """Carry the mirror, unobserved-wrist-rotation and failed-reference caveats into a verdict."""
+    v = out[key]
+    notes = []
+    if summ.get("mirror_clip_flag"):
+        notes.append(
+            "mirror-reflection clip (flagged explicitly: the tracks follow the reflection)"
+        )
+        if v["label"] == "works":
+            v["label"] = "needs owner review"
+    elif summ["mirror_fraction"] is not None and summ["mirror_fraction"] > MIRROR_FRACTION:
+        notes.append(
+            f"mirror-reflection track ({summ['mirror_fraction']:.0%} of frames the object is more"
+            f" than {MIRROR_DIAGONALS:g} hand-box diagonals from both wrists)"
+        )
+        if v["label"] == "works":
+            v["label"] = "needs owner review"
+    rot = summ["wrist_rotation_observed_fraction"]
+    if needs_rot and rot is not None and rot < MIN_ROT_OBSERVED:
+        notes.append(
+            f"wrist rotation unobserved ({rot:.0%} of in-grasp frames have a non-zero wrist"
+            " rotation; the orientation is only the elbow chain)"
+        )
+        v["label"] = "needs owner review"
+    if needs_r2 and r2_label == "fails":
+        notes.append("its reference quantity, the R2 centroid, fails the depth alignment")
+        if v["label"] == "works":
+            v["label"] = "needs owner review"
+    if notes:
+        v["caveats"] = notes
+        v["reason"] += "; caveats: " + "; ".join(notes)
+
+
 def verdicts(summ, align):
     out = {}
     if summ is None:
@@ -357,9 +496,11 @@ def verdicts(summ, align):
     d = summ["r1_r2_dist_mm_median"]
     out["R1"] = {
         "label": label(d, "r1_r2_dist_mm"),
-        "reason": f"median R1 to R2 centroid distance {d:.0f} mm (xy {summ['r1_r2_xy_mm_median']:.0f},"
-        f" z {summ['r1_r2_z_mm_median']:.0f}); a fixed world point would be"
-        f" {summ['static_dist_mm_median']:.0f} mm off",
+        "reason": f"median R1 to R2 centroid distance {d:.0f} mm on in-grasp frames (xy"
+        f" {summ['r1_r2_xy_mm_median']:.0f}, z {summ['r1_r2_z_mm_median']:.0f}; all track frames"
+        f" {summ['r1_r2_dist_all_frames_mm_median']:.0f}); a fixed world point would be"
+        f" {summ['static_dist_mm_median']:.0f} mm off, wrist translation only"
+        f" {summ['r1_trans_only_dist_mm_median']:.0f} mm",
     }
     out["R2"] = dict(align["verdict"])
     out["R2"]["reason"] = (
@@ -389,6 +530,11 @@ def verdicts(summ, align):
             f" std {summ['world_std_mm_median']:.0f} mm), rotation std"
             f" {r4['rot_std_deg']:.0f} deg (first axis {r4['axis1_std_deg']:.0f} deg)",
         }
+    r2 = out["R2"]["label"]
+    _caveat(out, "R1", summ, r2, needs_rot=True, needs_r2=True)
+    _caveat(out, "R4", summ, r2, needs_rot=True, needs_r2=True)
+    _caveat(out, "R3", summ, r2, needs_rot=False, needs_r2=False)
+    _caveat(out, "R2", summ, r2, needs_rot=False, needs_r2=False)
     return out
 
 
@@ -399,6 +545,10 @@ def run_clip(clip, skeleton):
     dz = np.load(DATA / f"experiments/depth/{clip}_depth.npz")
     inv = dz["inv_depth"]
     T = len(fit["rotations"])
+    match, diag, wr_px, frame_wh, side_stats = hands23_sides(clip, fit, T)
+    wrist_rot_nz = {
+        s: np.linalg.norm(fit["rotations"][:, j], axis=1) > 1e-9 for s, j in WRISTS.items()
+    }
     faces = np.asarray(skeleton.model.faces, np.int64)
     parents = skeleton.parents
     cam = {
@@ -512,6 +662,10 @@ def run_clip(clip, skeleton):
         "wrist_rot": wrist_rot,
         "wrist_pos": wrist_pos,
         "contact": {s: tr[f"{s}_object_contact"].astype(bool) for s in WRISTS},
+        "wrist_rot_nz": wrist_rot_nz,
+        "diag": diag,
+        "wr_px": wr_px,
+        "frame_wh": frame_wh,
     }
 
     npz = {
@@ -525,7 +679,20 @@ def run_clip(clip, skeleton):
     for s in WRISTS:
         npz[f"{s}_wrist_pos"] = wrist_pos[s]
         npz[f"{s}_wrist_rot"] = wrist_rot[s]
-    metrics = {"depth_alignment": align, "tracks": {}, "summary": {}, "verdicts": {}}
+    metrics = {
+        "depth_alignment": align,
+        "hands23_side_mismatch": side_stats,
+        "wrist_rotation": {
+            s: {
+                "nonzero_fraction_all_frames": float(wrist_rot_nz[s].mean()),
+                "hand_valid_fraction": float(fit["hand_valid"][:, SIDE_NAMES.index(s)].mean()),
+            }
+            for s in WRISTS
+        },
+        "tracks": {},
+        "summary": {},
+        "verdicts": {},
+    }
     primary = {}
     for src in SRCS:
         for s in WRISTS:
@@ -544,6 +711,8 @@ def run_clip(clip, skeleton):
             arr = lambda *sh: np.full((T,) + sh, np.nan, np.float32)
             nz = {
                 "track": np.full(T, -1, np.int16),
+                "wrist_side": np.full(T, -1, np.int8),
+                "match_side": np.full(T, -1, np.int8),
                 "valid": np.zeros(T, bool),
                 "in_grasp": np.zeros(T, bool),
                 "centroid": arr(3),
@@ -569,22 +738,32 @@ def run_clip(clip, skeleton):
             }
             tms, tmc, tlist = [], [], []
             for k, run in enumerate(runs):
-                res = process_run(ctx, s, src, run, "frame", masks[src][s])
-                resc = process_run(ctx, s, src, run, "clip", masks[src][s])
+                lab = SIDE_NAMES.index(s)
+                widx, mis = choose_wrist(match, lab, run)
+                wname = SIDE_NAMES[widx]
+                res = process_run(ctx, s, wname, src, run, "frame", masks[src][s])
+                resc = process_run(ctx, s, wname, src, run, "clip", masks[src][s])
                 m = track_metrics(res, "frame")
                 mc = track_metrics(resc, "clip")
+                for x in (m, mc):
+                    if x:
+                        x["wrist"], x["side_mismatch"] = wname, mis
                 tms.append(m)
                 tmc.append(mc)
                 tlist.append(
                     {
                         "track": k,
                         "frames": [int(run[0]), int(run[1])],
+                        "grasping_wrist": wname,
+                        "side_mismatch_rate": mis,
                         "per_frame_fit": m,
                         "per_clip_fit": mc,
                     }
                 )
                 ts = res["ts"]
                 nz["track"][ts] = k
+                nz["wrist_side"][ts] = widx
+                nz["match_side"][ts] = match[ts, lab]
                 if "r1_pred" not in res:
                     continue
                 nz["valid"][ts] = res["valid"]
@@ -618,6 +797,9 @@ def run_clip(clip, skeleton):
             for k, v in nz.items():
                 npz[pre + k] = v
             sm, smc = summarise(tms, None), summarise(tmc, None)
+            for x in (sm, smc):
+                if x:
+                    x["mirror_clip_flag"] = clip in KNOWN_MIRROR_CLIPS
             key = f"{src}/{s}"
             metrics["tracks"][key] = tlist
             metrics["summary"][key] = {
@@ -802,7 +984,7 @@ def turntable(clip, st):
     )
     corners = o3.box_corners(box)
     v = verts[t].astype(float)
-    wrist = npz[f"{side}_wrist_pos"][t]
+    wrist = npz[f"{SIDE_NAMES[int(npz[pre + 'wrist_side'][t])]}_wrist_pos"][t]
     half = max(
         0.45,
         float(np.abs(corners - centre).max()) * 1.6,
@@ -860,6 +1042,7 @@ def main():
                 {
                     "methods_compared": ["depth_alignment", "R1", "R2", "R3", "R4"],
                     "primary_source": "o4",
+                    "notes": NOTES,
                     "comparison_source": "o3",
                     "thresholds": THRESH,
                     "min_track_frames": MIN_TRACK,
