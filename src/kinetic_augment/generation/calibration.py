@@ -241,8 +241,15 @@ def _flicker_min_run(runs: np.ndarray, n_frames: int, p: float) -> Optional[int]
 class _BudgetFit:
     """Limits at a tail mass ``p`` and the share of frames they flag on the samples."""
 
-    def __init__(self, samples: _Samples, margin: float, axes: np.ndarray) -> None:
+    def __init__(
+        self,
+        samples: _Samples,
+        margin: float,
+        axes: np.ndarray,
+        angle_margin: Optional[float] = None,
+    ) -> None:
         self.s, self.margin, self.axes = samples, margin, axes
+        self.angle_margin = margin if angle_margin is None else angle_margin
         self.checkable = np.asarray(samples.checkable, dtype=bool)
         self.angle = {
             j: (np.concatenate([v for v, _ in ch]), np.concatenate([r for _, r in ch]))
@@ -260,15 +267,16 @@ class _BudgetFit:
 
     def limits(self, p: float) -> Tuple[Limits, set]:
         m = self.margin
+        am = self.angle_margin
         uncal = set()
         angle: dict = {}
         for j, (arr, _) in self.angle.items():
             if len(arr) < MIN_SAMPLES:
                 uncal.add(j)
             elif is_bend_joint(j):
-                angle[j] = {"bend": (0.0, _band(arr[:, 0], p, m)[1])}
+                angle[j] = {"bend": (0.0, _band(arr[:, 0], p, am)[1])}
             else:
-                angle[j] = {name: _band(arr[:, k], p, m) for k, name in enumerate(AXES)}
+                angle[j] = {name: _band(arr[:, k], p, am) for k, name in enumerate(AXES)}
         uncal |= {j for j in CHECKED_JOINTS if j not in self.angle}
 
         def one_sided(d: dict) -> dict:
@@ -340,6 +348,7 @@ def calibrate_budget(
     tol: float = 0.001,
     max_iter: int = 30,
     window: Optional[int] = None,
+    angle_margin: Optional[float] = None,
 ) -> Limits:
     """Limits whose union flags at most ``budget`` of the real frames (version 2).
 
@@ -348,11 +357,13 @@ def calibrate_budget(
     ``p`` is bisected (on a log scale) to the largest value whose frame-level flag rate is at most
     ``budget``. If even the smallest ``p`` tried exceeds the budget (tiny sets), those limits are
     returned and ``meta['achieved_rate']`` says so. ``flicker_min_run`` is the largest minimum
-    run between presence changes that flags at most ``p`` of the frames.
+    run between presence changes that flags at most ``p`` of the frames. ``angle_margin`` (default:
+    ``margin``) widens the angle bands and the bend upper limits instead of ``margin``; it is
+    recorded in ``meta['angle_margin']``.
     """
     keep, skipped = _usable(clips)
     samples = _collect_samples(clips, keep, fps, axes, seeds)
-    fit = _BudgetFit(samples, margin, axes)
+    fit = _BudgetFit(samples, margin, axes, angle_margin)
 
     def at(p: float):
         limits, uncal = fit.limits(p)
@@ -381,6 +392,7 @@ def calibrate_budget(
         "achieved_rate": rate,
         "window": window,
         "margin": margin,
+        "angle_margin": angle_margin,
         "tol": tol,
         "n_clips": len(keep),
         "n_frames": samples.n_frames,
@@ -426,6 +438,75 @@ def false_positive_rate(
         "by_kind": dict(by_kind),
         "by_joint": dict(sorted(by_joint.items())),
     }
+
+
+ANGLE_MARGIN_GRID = (0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0)
+
+
+def _signer_folds(signers: Sequence[str], folds: int) -> List[List[int]]:
+    """Clip indices per fold: sorted signers dealt round-robin, all clips of a signer together."""
+    by_signer: Dict[str, List[int]] = {}
+    for i, s in enumerate(signers):
+        by_signer.setdefault(s, []).append(i)
+    out: List[List[int]] = [[] for _ in range(folds)]
+    for k, s in enumerate(sorted(by_signer)):
+        out[k % folds].extend(by_signer[s])
+    return [sorted(f) for f in out if f]
+
+
+def select_angle_margin(
+    clips: List[List[FrameFit]],
+    fps: List[float],
+    axes: np.ndarray,
+    seeds: List[SeedContext],
+    signers: List[str],
+    budget: float = 0.01,
+    target: float = 0.015,
+    folds: int = 5,
+    grid: Sequence[float] = ANGLE_MARGIN_GRID,
+    margin: float = 0.1,
+    window: Optional[int] = None,
+) -> Tuple[float, dict]:
+    """Smallest angle margin whose signer-grouped out-of-fold false-positive rate is <= target.
+
+    Clips are split into ``folds`` groups by signer (sorted signers, round-robin). For each grid
+    value in increasing order and each fold, limits are calibrated with ``calibrate_budget`` on the
+    other folds and ``false_positive_rate`` is measured on the held fold; the pooled rate is
+    flagged / frames over all folds. Returns the first grid value at or under ``target`` (the
+    largest if none is) and ``{grid value: {"oof_rate", "by_kind"}}``.
+    """
+    groups = _signer_folds(signers, folds)
+    report: dict = {}
+    chosen = None
+    for g in sorted(grid):
+        frames = flagged = 0
+        by_kind: Counter = Counter()
+        for held in groups:
+            held_set = set(held)
+            train = [i for i in range(len(clips)) if i not in held_set]
+            if not train:
+                continue
+            limits = calibrate_budget(
+                [clips[i] for i in train],
+                [fps[i] for i in train],
+                axes,
+                [seeds[i] for i in train],
+                budget=budget,
+                margin=margin,
+                window=window,
+                angle_margin=g,
+            )
+            fp = false_positive_rate(
+                [clips[i] for i in held], [fps[i] for i in held], limits, [seeds[i] for i in held]
+            )
+            frames += fp["frames"]
+            flagged += fp["flagged"]
+            by_kind.update(fp["by_kind"])
+        rate = flagged / frames if frames else 0.0
+        report[g] = {"oof_rate": rate, "by_kind": dict(by_kind)}
+        if chosen is None and rate <= target:
+            chosen = g
+    return (chosen if chosen is not None else max(grid)), report
 
 
 def handwritten_exceedances(clips: List[List[FrameFit]]) -> dict:

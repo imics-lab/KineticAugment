@@ -182,3 +182,100 @@ def test_calibrate_budget_tiny_set_reports_rate():
     axes, clips, seeds = _budget_setup(n_clips=1, n=2)
     lim = calibrate_budget(clips, [FPS], axes, seeds, budget=0.01)
     assert lim.meta["skipped"] and lim.meta["achieved_rate"] == 0.0
+
+
+# --- Task 6: angle margin and signer-grouped selection ---
+
+
+def test_angle_margin_none_is_unchanged_and_widens_only_angles():
+    axes, clips, seeds = _budget_setup(n_clips=2, n=60)
+    fps = [FPS] * len(clips)
+    base = calibrate_budget(clips, fps, axes, seeds, budget=0.01)
+    same = calibrate_budget(clips, fps, axes, seeds, budget=0.01, angle_margin=None)
+    assert (
+        same.angle == base.angle and same.speed == base.speed and same.meta["p"] == base.meta["p"]
+    )
+    assert base.meta["angle_margin"] is None
+    # Fixed p: bypass the bisection by comparing the limits of one fit at the same p.
+    from kinetic_augment.generation import calibration as cal
+
+    keep, _ = cal._usable(clips)
+    samples = cal._collect_samples(clips, keep, fps, axes, seeds)
+    narrow, _ = cal._BudgetFit(samples, 0.1, axes).limits(0.01)
+    wide, _ = cal._BudgetFit(samples, 0.1, axes, angle_margin=1.0).limits(0.01)
+    assert wide.speed == narrow.speed and wide.accel == narrow.accel
+    assert wide.residual_body_m == narrow.residual_body_m and wide.bone == narrow.bone
+    for j, ranges in narrow.angle.items():
+        for name, (lo, hi) in ranges.items():
+            wlo, whi = wide.angle[j][name]
+            assert whi > hi and (wlo < lo or name == "bend")
+    wm = calibrate_budget(clips, fps, axes, seeds, budget=0.01, angle_margin=1.0)
+    assert wm.meta["angle_margin"] == 1.0
+
+
+def _signer_clips(offsets, n_clips_each=2, n=60):
+    """Cheap clips (body only, two driven joints) whose rotations are offset per signer."""
+    rng = np.random.default_rng(3)
+    clips, signers = [], []
+    for s, off in enumerate(offsets):
+        for _ in range(n_clips_each):
+            fits = []
+            for _ in range(n):
+                rot = np.zeros((55, 3))
+                rot[[18, 19]] = rng.normal(0, 0.1, (2, 3)) + off
+                fits.append(_fit(rot, hand_ok=(False, False)))
+            clips.append(fits)
+            signers.append(f"s{s}")
+    seeds = [SeedContext(arm_lengths=np.full(4, np.nan)) for _ in clips]
+    return clips, [FPS] * len(clips), seeds, signers
+
+
+def test_select_angle_margin_larger_when_a_signer_differs():
+    from kinetic_augment.generation.calibration import select_angle_margin
+
+    axes = _axes()
+    grid = (0.1, 1.0, 3.0)
+    same = _signer_clips([0.0] * 4)
+    diff = _signer_clips([0.0, 0.0, 0.0, 0.3])
+    m_same, rep_same = select_angle_margin(
+        same[0], same[1], axes, same[2], same[3], target=0.05, folds=4, grid=grid
+    )
+    m_diff, rep_diff = select_angle_margin(
+        diff[0], diff[1], axes, diff[2], diff[3], target=0.05, folds=4, grid=grid
+    )
+    assert m_diff > m_same
+    assert set(rep_diff) == set(grid) and "by_kind" in rep_diff[0.1]
+    assert rep_diff[3.0]["oof_rate"] <= rep_diff[0.1]["oof_rate"]
+
+
+def test_select_angle_margin_returns_largest_when_target_unreachable():
+    from kinetic_augment.generation.calibration import select_angle_margin
+
+    axes = _axes()
+    clips, fps, seeds, signers = _signer_clips([0.0, 0.0, 0.0, 5.0])
+    m, rep = select_angle_margin(
+        clips, fps, axes, seeds, signers, target=0.0, folds=4, grid=(0.1, 0.5, 1.0)
+    )
+    assert m == 1.0 and rep[1.0]["oof_rate"] > 0.0
+
+
+def test_signer_folds_are_disjoint_and_deterministic():
+    from kinetic_augment.generation.calibration import _signer_folds
+
+    signers = ["b", "a", "c", "a", "b", "d", "e", "e"]
+    folds = _signer_folds(signers, 3)
+    assert folds == _signer_folds(signers, 3)
+    assert sorted(i for f in folds for i in f) == list(range(len(signers)))
+    seen = [{signers[i] for i in f} for f in folds]
+    for x in range(len(seen)):
+        for y in range(x + 1, len(seen)):
+            assert not (seen[x] & seen[y])
+
+
+def test_frame_fit_pickles():
+    import pickle
+
+    f = _fit(np.zeros((55, 3)))
+    f.frame = _body_frame(np.random.default_rng(0), 0.001)
+    g = pickle.loads(pickle.dumps(f))
+    assert np.array_equal(g.rotations, f.rotations) and np.array_equal(g.frame.body, f.frame.body)
