@@ -48,7 +48,7 @@ def load_model(device: torch.device):
     return processor, model, device
 
 
-def predict_safe(state: dict, rgb: np.ndarray) -> np.ndarray:
+def predict_safe(state: dict, rgb: np.ndarray, frame: int = -1) -> np.ndarray:
     """Predict one frame; on RuntimeError move the model to cpu, retry, and record the fallback."""
     try:
         return predict(state["processor"], state["model"], state["device"], rgb)
@@ -56,7 +56,14 @@ def predict_safe(state: dict, rgb: np.ndarray) -> np.ndarray:
         if state["device"].type == "cpu":
             raise
         print(f"depth predict on {state['device']} failed ({exc}); moving model to cpu")
-        state["fallbacks"].append({"from": str(state["device"]), "error": str(exc)[:300]})
+        state["fallbacks"].append(
+            {
+                "stage": "frame",
+                "frame": frame,
+                "from": str(state["device"]),
+                "error": str(exc)[:300],
+            }
+        )
         state["device"] = torch.device("cpu")
         state["model"] = state["model"].to(state["device"])
         return predict(state["processor"], state["model"], state["device"], rgb)
@@ -124,7 +131,7 @@ def run_clip(n: int, state: dict, max_frames: int = 0) -> dict:
             break
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         start = time.perf_counter()
-        d = predict_safe(state, rgb)
+        d = predict_safe(state, rgb, i)
         elapsed += time.perf_counter() - start
         maps.append(d.astype(np.float16))
         kept.append(i)
@@ -162,9 +169,14 @@ def main() -> None:
     OUT_DIR = args.out_dir
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
-    processor, model, device = load_model(device)
+    requested = device
+    processor, model, device = load_model(requested)
     print(f"device: {device}")
     state = {"processor": processor, "model": model, "device": device, "fallbacks": []}
+    if device != requested:
+        state["fallbacks"].append(
+            {"stage": "load", "frame": None, "from": str(requested), "error": "load probe failed"}
+        )
     clips = {str(n): run_clip(n, state, args.max_frames) for n in args.clips}
     metrics = {
         "model": "depth_anything_v2_small",
