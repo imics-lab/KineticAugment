@@ -18,6 +18,7 @@ Usage:
 import argparse
 import csv
 import json
+import os
 import pickle
 import random
 import sys
@@ -85,8 +86,15 @@ def _fit_clips(ids, cache, skeleton, model_dir, label, window, workers=1, fits_c
     for cid in ids:
         path = _cache_path(fits_cache, cid)
         if path is not None and path.exists():
-            with open(path, "rb") as fh:
-                fits, fps, seed = pickle.load(fh)
+            try:
+                with open(path, "rb") as fh:
+                    fits, fps, seed = pickle.load(fh)
+            except Exception as exc:  # truncated by an interrupted run: refit and overwrite
+                print(
+                    f"[{label}] {cid}: unreadable cache ({type(exc).__name__}), refitting",
+                    flush=True,
+                )
+                continue
             cached[cid] = (fits, fps, seed, len(fits), 0.0)
     todo = [cid for cid in ids if cid not in cached]
     if workers > 1 and len(todo) > 1:
@@ -113,8 +121,10 @@ def _fit_clips(ids, cache, skeleton, model_dir, label, window, workers=1, fits_c
             if fresh and fits_cache is not None:
                 path = _cache_path(fits_cache, cid)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                with open(path, "wb") as fh:
+                tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+                with open(tmp, "wb") as fh:
                     pickle.dump((fits, fps, seed), fh)
+                os.replace(tmp, path)
             fits_all.append(fits)
             fps_all.append(fps)
             seeds.append(seed)

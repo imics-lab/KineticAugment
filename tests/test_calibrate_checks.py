@@ -76,3 +76,15 @@ def test_signers_missing_from_csv_are_their_own(cc, tmp_path):
     csv_path = tmp_path / "g.csv"
     csv_path.write_text("clip_id,signer_id\nx,7\ny,7\n")
     assert cc._signers_of(["x", "y", "z"], csv_path) == ["7", "7", "clip:z"]
+
+
+def test_truncated_cache_file_is_refitted(cc, monkeypatch, tmp_path):
+    monkeypatch.setattr(cc, "_fit_one", _fake_fit_one)
+    cache = tmp_path / "fits"
+    cc._fit_clips(["a"], tmp_path, None, "models", "t", 8, fits_cache=cache)
+    good = (cache / "a.pkl").read_bytes()
+    (cache / "a.pkl").write_bytes(good[: len(good) // 2])
+    out = cc._fit_clips(["a"], tmp_path, None, "models", "t", 8, fits_cache=cache)
+    assert out[3] == ["a"] and out[6] == 2  # refitted
+    assert pickle.loads((cache / "a.pkl").read_bytes())[1] == 30.0  # overwritten
+    assert [p.name for p in cache.iterdir()] == ["a.pkl"]  # no temp file left
