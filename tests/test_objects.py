@@ -307,3 +307,11 @@ def test_precision_recall_f1():
     assert f == pytest.approx(2 / 3)
     p, r, f = ob.precision_recall_f1(np.zeros(3, bool), np.zeros(3, bool))
     assert np.isnan(p) and np.isnan(r) and np.isnan(f)
+
+
+def test_cohens_kappa_constant_series_is_undefined():
+    var = np.array([1, 0, 1, 0, 0, 1], bool)
+    zeros = np.zeros(6, bool)
+    assert np.isnan(ob.cohens_kappa(var, zeros))
+    assert np.isnan(ob.cohens_kappa(zeros, var))
+    assert np.isnan(ob.cohens_kappa(~zeros, var))

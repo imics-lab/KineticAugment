@@ -4,13 +4,18 @@ Run from the repo root with the main venv:
 ``PYTHONPATH=src .venv/bin/python scripts/adl_objects/contact_methods.py [--clips 1 10] [--no-media]``.
 
 Methods (per anatomical hand, per frame; hands are matched by nearest pose wrist for every method):
-- C1: the Hands23 plus hysteresis windows already in ``cache/<n>_full.npz`` (frame flags).
+- C1: Hands23 object contact only (C1-any adds body contact as a secondary row). Raw = the
+  per-frame kind from ``contact.build_track``; hysteresis = the OBJECT windows in the cache.
 - C2: share of the Hands23 hand box covered by the O4 mask of that hand's track (the O2 box where
   the frame has no mask), above 0.2.
 - C3 (primary): minimum image-plane (world x, y) distance between the SMPL-X hand vertices and the
   object's mask points, below 3 cm. The depth alignment failed (Task 5), so z is not used.
 - C3-3D (secondary): the same with the full 3D distance to the stored R2 cloud.
-- C4: strict majority of C1, C2 and C3, then the window hysteresis of ``contact.py``.
+- C4: strict majority of C1 (object), C2 and C3, then the window hysteresis of ``contact.py``.
+  C4-alt votes C1 (object), C2 and C3-3D, because C2 and C3 share the O4 masks.
+- Kappa is computed on raw per-frame flags (primary, ``kappa``) and on post-hysteresis flags
+  (``kappa_hysteresis``); a constant series gives null. ``c3_sensitivity`` has the C3 threshold
+  sweep (0, 1, 3, 5 cm) and an overlap-only baseline.
 
 Writes ``data/etri_activity3d/experiments/contact/``: ``metrics.json``, ``<n>_timeline.png`` and
 ``<n>_disputed.mp4`` (the 6 s with the most C1/C2/C3 disagreement).
@@ -37,7 +42,10 @@ VIDEOS = DATA / "raw/sample/videos"
 W, H = 480, 270
 CLIPS = (1, 10, 24, 29)
 HANDS = ct.HANDS  # ("left", "right"); index = anatomical side
-METHODS = ("C1", "C2", "C3", "C3-3D", "C4")
+METHODS = ("C1", "C1-any", "C2", "C3", "C3-3D", "C4", "C4-alt")
+OBJECT_METHODS = ("C2", "C3", "C3-3D", "C4", "C4-alt")
+THRESH_CM = (0, 1, 3, 5)  # C3 threshold sensitivity
+REDUNDANT_SPREAD = 0.05  # positive-rate spread over 1 to 5 cm below this: threshold barely matters
 MIN_TRACK = 5  # ruling R7: O4 tracks shorter than this are dropped
 COVER_THRESH = 0.2
 DIST_THRESH_M = 0.03
@@ -54,7 +62,9 @@ CAVEATS = {
     "c3": "image-plane distance only (world x, y); the depth alignment failed in Task 5",
     "c3_3d": "uses the R2 z, which is untrusted (depth alignment failed); secondary method",
     "c1": "Hands23 contact also counts hand-to-body contact, which object methods cannot see",
-    "c4": "vote of C1, C2 and C3 (primary), inherits their caveats",
+    "c4": "vote of C1 (object), C2 and C3: C2 and C3 share the O4 masks and are correlated, so this"
+    " is not an independent fusion; C4-alt (C1, C2, C3-3D) is the alternative",
+    "corr": "C2 and C3 are correlated: both are computed from the same O4 masks",
 }
 
 
@@ -157,7 +167,8 @@ def run_clip(clip, skeleton, vids):
                 hand_v[s] = np.full((T, len(vids_by_side[s]), 3), np.nan, np.float32)
             hand_v[s][t] = v[vids_by_side[s]]
 
-    flags = {m: np.zeros((T, 2), bool) for m in METHODS}
+    raw = {m: np.zeros((T, 2), bool) for m in METHODS}
+    overlap = np.zeros((T, 2), bool)  # baseline: a hand vertex projects onto a mask pixel
     cover = np.full((T, 2), np.nan)
     c2_src = np.full((T, 2), "", dtype="U4")  # o4, o2, none
     dist2d = np.full((T, 2), np.nan)
@@ -189,6 +200,10 @@ def run_clip(clip, skeleton, vids):
                 continue
             d2, d3 = [], []
             for lab in assign[s]:
+                px = o3.project(hv, cam_s, cam_fs[t], cam_off[t]) * np.array([W, H])
+                ix, iy = np.floor(px[:, 0]).astype(int), np.floor(px[:, 1]).astype(int)
+                inb = (ix >= 0) & (ix < W) & (iy >= 0) & (iy < H)
+                overlap[t, s] |= bool(masks[lab][t][iy[inb], ix[inb]].any())
                 rr, cc = np.nonzero(masks[lab][t])
                 step = max(1, len(rr) // MAX_POINTS)
                 uv = (np.stack([cc, rr], 1)[::step] + 0.5) / np.array([W, H])
@@ -204,31 +219,61 @@ def run_clip(clip, skeleton, vids):
             dist2d[t, s] = min(d2)
             if d3:
                 dist3d[t, s] = min(d3)
-    flags["C2"] = np.nan_to_num(cover, nan=0.0) > COVER_THRESH
-    flags["C3"] = np.nan_to_num(dist2d, nan=np.inf) < DIST_THRESH_M
-    flags["C3-3D"] = np.nan_to_num(dist3d, nan=np.inf) < DIST_THRESH_M
+    raw["C2"] = np.nan_to_num(cover, nan=0.0) > COVER_THRESH
+    raw["C3"] = np.nan_to_num(dist2d, nan=np.inf) < DIST_THRESH_M
+    raw["C3-3D"] = np.nan_to_num(dist3d, nan=np.inf) < DIST_THRESH_M
     wins1 = tuple(
         ct.ContactWindow.from_json(d) for d in json.loads(str(fit["contact_windows_json"]))
     )
-    for s, hand in enumerate(HANDS):
-        flags["C1"][:, s] = ob.windows_to_flags(wins1, hand, T)
-    vote = np.stack(
-        [ob.majority_vote(flags["C1"][:, s], flags["C2"][:, s], flags["C3"][:, s]) for s in (0, 1)],
-        1,
-    )
+    wins1_obj = tuple(w for w in wins1 if w.kind == "object")
     wrist_world = np.asarray(fit["pose_world"][:, list(POSE_WRISTS)], float)
     nose = np.asarray(fit["pose_world"][:, 0], float)
-    wins = {"C1": wins1, "C4": make_windows(vote, wrist_world, nose, fps)}
-    flags["C4"] = np.stack([ob.windows_to_flags(wins["C4"], h, T) for h in HANDS], 1)
+    # raw per-frame C1: the Hands23 contact kind per frame (what the windows are built from)
+    h23 = json.loads((DATA / f"hands23/{clip}_RGB_hands23.json").read_text())
+    track = ct.build_track(
+        h23,
+        fit["pose_image"],
+        fit["pose_observed"].astype(float),
+        int(h23["width"]),
+        int(h23["height"]),
+        T,
+    )
+    raw["C1"] = track.kind == ct.OBJECT
+    raw["C1-any"] = (track.kind == ct.OBJECT) | (track.kind == ct.BODY)
+    rebuilt = ct.contact_windows(track, wrist_world, nose, fps)
+    # the rebuild has only pose_observed (not MediaPipe visibility), so it can differ from the
+    # cache windows: report the per-frame agreement of the rebuilt windows with the cached ones
+    rebuild_agree = float(
+        np.mean(
+            [ob.windows_to_flags(rebuilt, h, T) == ob.windows_to_flags(wins1, h, T) for h in HANDS]
+        )
+    )
+    raw["C4"] = np.stack(
+        [ob.majority_vote(raw["C1"][:, s], raw["C2"][:, s], raw["C3"][:, s]) for s in (0, 1)], 1
+    )
+    raw["C4-alt"] = np.stack(
+        [ob.majority_vote(raw["C1"][:, s], raw["C2"][:, s], raw["C3-3D"][:, s]) for s in (0, 1)],
+        1,
+    )
+    # post-hysteresis versions: every method as the flags of its windows
+    wins = {"C1": wins1_obj, "C1-any": wins1}
     for m in ("C2", "C3", "C3-3D"):
-        wins[m] = make_windows(flags[m], wrist_world, nose, fps)
-    c1_obj = [w for w in wins1 if w.kind == "object"]
+        wins[m] = make_windows(raw[m], wrist_world, nose, fps)
+    c1h = np.stack([ob.windows_to_flags(wins1_obj, h, T) for h in HANDS], 1)
+    for m, third in (("C4", "C3"), ("C4-alt", "C3-3D")):
+        vote = np.stack(
+            [ob.majority_vote(c1h[:, s], raw["C2"][:, s], raw[third][:, s]) for s in (0, 1)], 1
+        )
+        wins[m] = make_windows(vote, wrist_world, nose, fps)
+    hyst = {m: np.stack([ob.windows_to_flags(wins[m], h, T) for h in HANDS], 1) for m in METHODS}
     return {
         "T": T,
         "fps": fps,
-        "flags": flags,
+        "flags": raw,
+        "hflags": hyst,
         "wins": wins,
-        "vote": vote,
+        "overlap": overlap,
+        "rebuild_agree": rebuild_agree,
         "box": box,
         "cover": cover,
         "c2_src": c2_src,
@@ -238,7 +283,6 @@ def run_clip(clip, skeleton, vids):
         "has_mask": has_mask,
         "lab_of": lab_of,
         "c3_label": c3_label,
-        "c1_obj": c1_obj,
         "frame_wh": (fw, fh),
         "assign_match": match,
     }
@@ -270,7 +314,33 @@ def clip_metrics(clip, res):
     out["labels_present"] = labels is not None
     for s, hand in enumerate(HANDS):
         f = {m: flags[m][:, s] for m in METHODS}
+        hf = {m: res["hflags"][m][:, s] for m in METHODS}
         kappa = {a: {b: ob.cohens_kappa(f[a], f[b]) for b in METHODS} for a in METHODS}
+        kappa_h = {a: {b: ob.cohens_kappa(hf[a], hf[b]) for b in METHODS} for a in METHODS}
+        d2 = np.nan_to_num(res["dist2d"][:, s], nan=np.inf)
+        pos = {}
+        for cm_ in THRESH_CM:
+            ft = d2 <= 0.0 if cm_ == 0 else d2 < cm_ / 100.0
+            pos[str(cm_)] = {
+                "positive_rate": float(ft.mean()),
+                "kappa_vs_c2": ob.cohens_kappa(ft, f["C2"]),
+            }
+        ov = res["overlap"][:, s]
+        spread = pos["5"]["positive_rate"] - pos["1"]["positive_rate"]
+        k32 = kappa["C3"]["C2"]
+        sens = {
+            "thresholds_cm": pos,
+            "overlap_baseline": {
+                "positive_rate": float(ov.mean()),
+                "kappa_vs_c2": ob.cohens_kappa(ov, f["C2"]),
+                "kappa_vs_c3": ob.cohens_kappa(ov, f["C3"]),
+            },
+            "positive_rate_spread_1_to_5cm": float(spread),
+            "kappa_c3_c2": k32,
+            "largely_redundant_with_c2": bool(
+                np.isfinite(k32) and k32 >= STRONG_KAPPA and spread < REDUNDANT_SPREAD
+            ),
+        }
         wstats = {}
         for m in METHODS:
             ws = [w for w in res["wins"][m] if w.hand == hand]
@@ -281,19 +351,23 @@ def clip_metrics(clip, res):
                 "mean_length_s": float(np.mean(lens)) / fps if lens else None,
                 "total_frames": int(f[m].sum()),
                 "positive_fraction": float(f[m].mean()),
+                "positive_fraction_hysteresis": float(hf[m].mean()),
             }
         src = res["c2_src"][:, s]
         detected = int(np.sum(src != ""))
         entry = {
             "kappa": kappa,
+            "kappa_hysteresis": kappa_h,
+            "c3_sensitivity": sens,
             "windows": wstats,
             "disagreement_fraction": {
                 "C1_C2_C3": ob.disagreement_fraction(f["C1"], f["C2"], f["C3"]),
+                "C1any_C2_C3": ob.disagreement_fraction(f["C1-any"], f["C2"], f["C3"]),
                 "C1_C2": ob.disagreement_fraction(f["C1"], f["C2"]),
                 "C1_C3": ob.disagreement_fraction(f["C1"], f["C3"]),
                 "C2_C3": ob.disagreement_fraction(f["C2"], f["C3"]),
                 "C3_C3-3D": ob.disagreement_fraction(f["C3"], f["C3-3D"]),
-                "all_five": ob.disagreement_fraction(*[f[m] for m in METHODS]),
+                "all_methods": ob.disagreement_fraction(*[f[m] for m in METHODS]),
             },
             "c2_sources": {
                 "hand_box_frames": detected,
@@ -307,7 +381,7 @@ def clip_metrics(clip, res):
             "c3_frames_with_points": int(np.isfinite(res["dist2d"][:, s]).sum()),
             "c3_3d_frames_with_cloud": int(np.isfinite(res["dist3d"][:, s]).sum()),
             "c1_body_window_fraction": frac(
-                [w.kind != "object" for w in res["wins"]["C1"] if w.hand == hand]
+                [w.kind != "object" for w in res["wins"]["C1-any"] if w.hand == hand]
             ),
             "median_min_dist_2d_mm": (
                 float(np.nanmedian(res["dist2d"][:, s]) * 1000)
@@ -327,7 +401,7 @@ def clip_metrics(clip, res):
                     [w for w in labels if w.hand == hand],
                     fps,
                 )
-                for m in ("C1", "C4")
+                for m in ("C1", "C1-any", "C4")
             }
             entry["label_window_comparison"] = {
                 m: {"matched": c.matched, "missed": c.missed, "false_contacts": c.false_contacts}
@@ -344,10 +418,10 @@ def reading(k):
     if k is None or not np.isfinite(k):
         return "kappa undefined (a constant signal)"
     if k >= STRONG_KAPPA:
-        return "agrees with C1 (kappa %.2f)" % k
+        return "agrees with C1-object (kappa %.2f)" % k
     if k >= WEAK_KAPPA:
-        return "weak agreement with C1 (kappa %.2f)" % k
-    return "no real agreement with C1 (kappa %.2f)" % k
+        return "weak agreement with C1-object (kappa %.2f)" % k
+    return "no real agreement with C1-object (kappa %.2f)" % k
 
 
 def verdicts(clip, cm):
@@ -362,8 +436,10 @@ def verdicts(clip, cm):
                 w["windows"],
                 100 * w["positive_fraction"],
             )
-            if m != "C1":
+            if m not in ("C1", "C1-any"):
                 reason += "; " + reading(h["kappa"][m]["C1"])
+            if m in OBJECT_METHODS:
+                reason += "; C2 and C3 are correlated (same O4 masks)"
             lab = h["labels"]
             if isinstance(lab, dict):
                 label = "scored against labels"
@@ -377,11 +453,21 @@ def verdicts(clip, cm):
                 caveats.append(CAVEATS["c1"])
             if m == "C3":
                 caveats.append(CAVEATS["c3"])
+                sens = h["c3_sensitivity"]
+                if sens["largely_redundant_with_c2"]:
+                    label += "; largely redundant with C2"
+                    reason += (
+                        "; largely redundant with C2 (kappa %.2f, positive rate moves %.0f points"
+                        " from 1 to 5 cm)"
+                        % (sens["kappa_c3_c2"], 100 * sens["positive_rate_spread_1_to_5cm"])
+                    )
             if m == "C3-3D":
                 caveats.append(CAVEATS["c3_3d"])
-            if m == "C4":
+            if m in ("C4", "C4-alt"):
                 caveats.append(CAVEATS["c4"])
-            if clip in MIRROR_CLIPS and m != "C1":
+            if m in OBJECT_METHODS:
+                caveats.append(CAVEATS["corr"])
+            if clip in MIRROR_CLIPS and m in OBJECT_METHODS:
                 caveats.append(CAVEATS["mirror"])
             per[hand] = {"label": label, "reason": reason, "caveats": caveats}
         out[m] = per
@@ -426,12 +512,14 @@ def timeline_png(clip, res, path, window):
     T, fps, f = res["T"], res["fps"], res["flags"]
     colors = {
         "C1": "#1b6ca8",
+        "C1-any": "#7fb2d9",
         "C2": "#d9822b",
         "C3": "#2a9d6f",
         "C3-3D": "#8e6bbf",
         "C4": "#c0392b",
+        "C4-alt": "#e58c82",
     }
-    fig, axes = plt.subplots(2, 1, figsize=(15, 10), dpi=100, sharex=True)
+    fig, axes = plt.subplots(2, 1, figsize=(15, 12), dpi=100, sharex=True)
     for s, ax in enumerate(axes):
         for r, m in enumerate(METHODS):
             y = len(METHODS) - 1 - r
@@ -449,7 +537,7 @@ def timeline_png(clip, res, path, window):
         ax.set_title("%s hand" % HANDS[s].capitalize(), fontsize=22, loc="left")
         ax.tick_params(axis="x", labelsize=18)
     axes[1].set_xlabel("time (s)", fontsize=20)
-    title = "Clip %d contact (grey: disputed 6 s)" % clip
+    title = "Clip %d contact, per-frame flags (grey: disputed 6 s)" % clip
     if clip in MIRROR_CLIPS:
         title += "\nmirror-reflection tracks: C2, C3, C3-3D, C4 not meaningful"
     fig.suptitle(title, fontsize=22)
@@ -525,9 +613,9 @@ def disputed_mp4(clip, res, path, window):
                 "%s %s" % (m, yn(f[m][t, s])) for m in METHODS
             )
             y = 36 + 40 * s
-            (tw, th), _ = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.9, 2)
+            (tw, th), _ = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.62, 2)
             cv2.rectangle(img, (8, y - th - 8), (16 + tw, y + 10), (0, 0, 0), -1)
-            cv2.putText(img, line, (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col[s], 2, cv2.LINE_AA)
+            cv2.putText(img, line, (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.62, col[s], 2, cv2.LINE_AA)
         cv2.putText(
             img,
             "clip %d  frame %d  %.1f s%s"
@@ -560,14 +648,18 @@ def main():
         {
             "methods_compared": list(METHODS),
             "definitions": {
-                "C1": "Hands23 + hysteresis windows from the cache, as frame flags",
+                "C1": "Hands23 object contact: raw per-frame kind OBJECT (raw), OBJECT windows of the cache"
+                " (hysteresis); the like-for-like reference for the object methods",
+                "C1-any": "as C1 but object or body contact (secondary row)",
                 "C2": "hand box covered > %.2f by the O4 mask (O2 box where no mask)"
                 % COVER_THRESH,
                 "C3": "min image-plane (world xy) hand-vertex to mask-point distance < %.0f cm"
                 % (DIST_THRESH_M * 100),
                 "C3-3D": "min full 3D hand-vertex to R2 cloud distance < %.0f cm (secondary)"
                 % (DIST_THRESH_M * 100),
-                "C4": "majority of C1, C2, C3, then contact.py hysteresis",
+                "C4": "majority of C1 (object), C2, C3; raw = the vote, hysteresis = vote then contact.py"
+                " windows. C2 and C3 share the O4 masks, so not independent",
+                "C4-alt": "as C4 but votes C1 (object), C2, C3-3D",
             },
             "min_track_frames": MIN_TRACK,
             "clips": metrics.get("clips", {}),
@@ -585,6 +677,7 @@ def main():
             "start_s": window[0] / res["fps"],
             "end_s": window[1] / res["fps"],
         }
+        cm["c1_rebuild_window_agreement"] = res["rebuild_agree"]
         if clip in MIRROR_CLIPS:
             cm["caveat"] = CAVEATS["mirror"]
         if not args.no_media:
@@ -597,7 +690,9 @@ def main():
         metrics["clips"][str(clip)] = cm
         path.write_text(json.dumps(clean(metrics), indent=2))
         np.savez_compressed(
-            OUT / f"{clip}_flags.npz", **{m.replace("-", "_"): res["flags"][m] for m in METHODS}
+            OUT / f"{clip}_flags.npz",
+            **{m.replace("-", "_"): res["flags"][m] for m in METHODS},
+            **{"hyst_" + m.replace("-", "_"): res["hflags"][m] for m in METHODS},
         )
     metrics["comparison"] = (
         "needs owner review"

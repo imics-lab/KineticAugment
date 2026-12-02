@@ -245,7 +245,8 @@ def cohens_kappa(a, b) -> float:
     """Cohen's kappa between two binary per-frame signals.
 
     Frames where either signal is NaN are ignored. NaN when no frame remains or when the chance
-    agreement is 1 (both signals constant and equal), where kappa is undefined.
+    agreement is 1 (both signals constant and equal), where kappa is undefined. It is also NaN
+    when either signal is constant: kappa is then 0 by construction and says nothing.
     """
     a = np.asarray(a, float)
     b = np.asarray(b, float)
@@ -253,6 +254,8 @@ def cohens_kappa(a, b) -> float:
     a, b = a[ok] > 0.5, b[ok] > 0.5
     n = len(a)
     if n == 0:
+        return float("nan")
+    if a.all() or not a.any() or b.all() or not b.any():
         return float("nan")
     po = float(np.mean(a == b))
     pe = float(a.mean() * b.mean() + (1 - a.mean()) * (1 - b.mean()))
