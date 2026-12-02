@@ -46,7 +46,15 @@ PUBLISHED = {
     "24": {"head": 28.5, "torso": 38.6, "arms": 43.0, "legs": 110.7},
     "29": {"head": 31.5, "torso": 38.2, "arms": 45.2, "legs": 83.1},
 }
-METHODS = ["b1_one_euro", "b1_savgol", "b2_head_clamp", "b3_foot_pin", "stacked"]
+METHODS = [
+    "b1_one_euro",
+    "b1_savgol",
+    "b2_head_clamp",
+    "b3_foot_pin",
+    "b3_snap_to_floor",
+    "b3_smooth_correction",
+    "stacked",
+]
 
 # Verdict thresholds (per clip, then combined per method).
 JITTER_WORKS = 0.30  # B1 works when jitter falls at least this fraction
@@ -110,13 +118,25 @@ def apply_b2(ctx, rot, transl):
     return new, transl, touched
 
 
-def apply_b3(ctx, rot, transl):
+def apply_b3(ctx, rot, transl, snap_to_floor=False, correction_sigma=0.0):
     """Floor from the lowest foot joints of this variant, stance on its feet, pin by transl."""
     pos, _ = ctx.joints(rot, transl)
     n, d = bf.fit_floor(bf.lowest_points(pos))
     stance = ctx.stance(pos, n, d)
     feet = pos[:, list(bf.FOOT_BALLS)]
-    return rot, bf.pin_feet(transl, feet, stance, n, d), stance
+    return (
+        rot,
+        bf.pin_feet(
+            transl,
+            feet,
+            stance,
+            n,
+            d,
+            snap_to_floor=snap_to_floor,
+            correction_sigma=correction_sigma,
+        ),
+        stance,
+    )
 
 
 # --------------------------------------------------------------------------- scoring
@@ -221,7 +241,8 @@ def clip_verdict(method, base, var, extra):
             )
         txt = (
             "%d frames touched; head above shoulders min %.0f -> %.0f mm (rest %.0f); frames "
-            "below half rest %d -> %d; worst group error %+.1f mm"
+            "below half of rest (an arbitrary threshold) %d -> %d; at or below 0 (the literal test) "
+            "%d -> %d; worst group error %+.1f mm"
             % (
                 extra["touched"],
                 b["min"],
@@ -229,6 +250,8 @@ def clip_verdict(method, base, var, extra):
                 extra["rest_mm"],
                 b["frames_below_half_rest"],
                 v["frames_below_half_rest"],
+                b["frames_at_or_below_0"],
+                v["frames_at_or_below_0"],
                 worst,
             )
         )
@@ -242,26 +265,58 @@ def clip_verdict(method, base, var, extra):
         ):
             return "works", txt
         return "needs owner review", txt
-    if method == "b3_foot_pin":
+    if method.startswith("b3_"):
         if base["stance_frames_ref"] == 0 or base["skate_mm_per_frame_ref_stance"] is None:
             return "n/a", "no stance frame at speed < 0.1 m/s and height < 3 cm on this fit"
-        s0, s1 = base["skate_mm_per_frame_ref_stance"], var["skate_mm_per_frame_ref_stance"]
+        # Headline skate: fresh stance detection on each fit. The ref-stance number (the raw
+        # fit's stance frames) is shown too, but those are the frames pinned to a constant.
+        o0, o1 = base["skate_mm_per_frame_own_stance"], var["skate_mm_per_frame_own_stance"]
+        r0, r1 = base["skate_mm_per_frame_ref_stance"], var["skate_mm_per_frame_ref_stance"]
         p0, p1 = base["penetration"]["mean_mm"], var["penetration"]["mean_mm"]
+        j0, j1 = base["jitter_m_s2"], var["jitter_m_s2"]
         txt = (
-            "skate %.2f -> %.2f mm/frame; penetration mean %.1f -> %.1f mm; worst group %+.1f mm"
-            % (s0, s1, p0, p1, worst)
+            "own-stance skate %s -> %s mm/frame (ref-stance %.2f -> %.2f); jitter %.2f -> %.2f "
+            "m/s2 (%+.0f%%); penetration mean %.1f -> %.1f mm; worst group %+.1f mm;  "
+            "%s"
+            % (
+                "%.2f" % o0 if o0 is not None else "-",
+                "%.2f" % o1 if o1 is not None else "-",
+                r0,
+                r1,
+                j0,
+                j1,
+                (j1 / j0 - 1) * 100,
+                p0,
+                p1,
+                worst,
+                (
+                    "the foot is snapped vertically onto the floor plane (moves the whole body)"
+                    if method == "b3_snap_to_floor"
+                    else "no vertical snap to the floor"
+                ),
+            )
         )
-        if worst > ERR_FAILS_MM or s1 > s0:
+        if o0 is None or o1 is None:
+            return "needs owner review", txt
+        if worst > ERR_FAILS_MM or o1 > o0:
             return "fails", txt
-        if s1 <= (1 - SKATE_WORKS) * s0 and p1 <= p0 and worst <= ERR_FAILS_MM / 1.5:
+        if (
+            o1 <= (1 - SKATE_WORKS) * o0
+            and p1 <= p0
+            and j1 <= 1.05 * j0
+            and worst <= ERR_FAILS_MM / 1.5
+        ):
             return "works", txt
         return "needs owner review", txt
     # stacked
     drop = 1.0 - var["jitter_m_s2"] / base["jitter_m_s2"]
     txt = "jitter %.0f%% lower; worst group error %+.1f mm" % (drop * 100, worst)
-    s0, s1 = base["skate_mm_per_frame_ref_stance"], var["skate_mm_per_frame_ref_stance"]
+    s0, s1 = base["skate_mm_per_frame_own_stance"], var["skate_mm_per_frame_own_stance"]
+    r0, r1 = base["skate_mm_per_frame_ref_stance"], var["skate_mm_per_frame_ref_stance"]
     if s0 is not None and s1 is not None:
-        txt += "; skate %.2f -> %.2f mm/frame" % (s0, s1)
+        txt += "; own-stance skate %.2f -> %.2f mm/frame" % (s0, s1)
+    if r0 is not None and r1 is not None:
+        txt += " (ref-stance %.2f -> %.2f)" % (r0, r1)
     if worst > 2 * ERR_FAILS_MM or drop < JITTER_FAILS:
         return "fails", txt
     if drop >= JITTER_WORKS and worst <= 2 * ERR_WORKS_MM:
@@ -277,8 +332,17 @@ def method_verdict(per_clip):
     skipped = sorted(set(per_clip) - set(rated))
     suffix = "" if not skipped else " (n/a on clips %s)" % ", ".join(skipped)
     if kinds == {"works"}:
-        note = " (evidence: %d clip%s)" % (len(rated), "" if len(rated) == 1 else "s")
-        return "works", "works on every clip it applies to" + note + suffix
+        if len(rated) == 1:  # one clip is not enough evidence to call a method working
+            ((cid, v),) = rated.items()
+            return "needs owner review", "single-clip evidence (clip %s): %s%s" % (
+                cid,
+                v["reason"],
+                suffix,
+            )
+        return "works", "works on every clip it applies to (evidence: %d clips)%s" % (
+            len(rated),
+            suffix,
+        )
     if kinds == {"fails"}:
         return "fails", "fails on every clip it applies to" + suffix
     bad = sorted(k for k, v in rated.items() if v["verdict"] != "works")
@@ -550,6 +614,8 @@ def main():
         r2, tr2, touched = apply_b2(ctx, r0, t0)
         v["b2_head_clamp"] = (r2, tr2)
         v["b3_foot_pin"] = apply_b3(ctx, r0, t0)[:2]
+        v["b3_snap_to_floor"] = apply_b3(ctx, r0, t0, snap_to_floor=True)[:2]
+        v["b3_smooth_correction"] = apply_b3(ctx, r0, t0, correction_sigma=4.0)[:2]
         variants[cid] = v
         extras[cid] = {
             "touched": int(touched.sum()),
@@ -642,6 +708,20 @@ def main():
                 "Skate and penetration use the floor and stance frames of the RAW fit for every "
                 "variant (ref); *_own_stance re-detects stance on each variant.",
                 "Jitter is the mean acceleration of the 22 body joints in world space.",
+                "pin_feet can snap each stance foot vertically onto the floor plane (the target is "
+                "moved to height 0, which moves the whole body); b3_snap_to_floor is that variant. "
+                "On clip 1 it raised penetration (mean 4.2 -> 6.5 mm) and error for no skate gain, "
+                "so the default b3_foot_pin does NOT snap (floating feet stay floating). The pin "
+                "target is the foot position low-passed over the run (Gaussian sigma 8 frames) "
+                "with a 15-frame ramp.",
+                "B3 raises jitter (about +6 to +7% on clips 1 and 10) because the correction is "
+                "the target minus the jittery foot, so the foot's jitter is copied into the whole "
+                "body. b3_smooth_correction low-passes the correction (sigma 4 frames): jitter "
+                "returns to the raw value but the skate gain disappears, since stance skate is "
+                "mostly that jitter.",
+                "Headline B3 skate in the verdict is own-stance (fresh stance detection on the "
+                "corrected fit); the ref-stance number is the raw fit's stance frames, which are "
+                "the frames pinned, so it is partly circular.",
                 "B3 moves the whole body by translation, so every pose group's world error can "
                 "change; the legs are the group it trades against.",
             ],

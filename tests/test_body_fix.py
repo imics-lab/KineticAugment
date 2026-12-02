@@ -253,22 +253,65 @@ def test_jitter_is_zero_for_constant_velocity_and_scales_with_noise():
     assert b > a > 0
 
 
-def test_pin_feet_removes_stance_slide_and_ramps_out():
-    T = 60
-    transl = np.zeros((T, 3))
-    n, d = np.array([0.0, -1.0, 0.0]), -2.0
+def _creeping_foot(T=120):
+    """Left foot creeps 4 cm over a 90-frame stance run with 3 mm jitter, 3 cm above the floor."""
+    rng = np.random.default_rng(7)
     foot = np.zeros((T, 2, 3))
-    foot[:, :, 1] = 1.97  # 3 cm above the floor
+    foot[:, :, 1] = 1.97
     foot[:, 1, 0] = 1.0
-    foot[20:40, 0, 0] = np.linspace(0, 0.04, 20)  # left foot creeps 4 cm in stance
+    foot[15:105, 0, 0] = np.linspace(0, 0.04, 90) + rng.normal(0, 0.003, 90)
     stance = np.zeros((T, 2), bool)
-    stance[20:40, 0] = True
-    new = bf.pin_feet(transl, foot, stance, n, d, ramp=5)
-    moved = foot[:, 0] + (new - transl)
-    assert np.ptp(moved[20:40, 0]) < 1e-9  # pinned in x
-    assert np.allclose(bf.heights(moved[20:40], n, d), 0.0, atol=1e-9)  # snapped to the floor
-    assert np.allclose(new[:14], transl[:14]) and np.allclose(new[46:], transl[46:])
-    assert np.abs(np.diff(new, axis=0)).max() < 0.03  # the ramps keep it continuous
+    stance[15:105, 0] = True
+    return foot, stance
+
+
+def test_pin_feet_follows_a_slow_creep_and_keeps_the_correction_smooth():
+    n, d = np.array([0.0, -1.0, 0.0]), -2.0
+    foot, stance = _creeping_foot()
+    transl = np.zeros((len(foot), 3))
+    new = bf.pin_feet(transl, foot, stance, n, d, snap_to_floor=True)
+    corr = new - transl
+    step = np.abs(np.diff(corr, axis=0))
+    # entry and exit (the ramps and the run's first and last frame) change by at most 5 mm a frame
+    assert step[:16].max() < 0.005 and step[104:].max() < 0.005
+    assert np.abs(corr[:, 0]).max() < 0.01  # a 4 cm creep is followed, no centimetre offset
+    moved = foot[:, 0] + corr
+    run = slice(15, 105)
+    jit = lambda x: np.abs(np.diff(x[run, 0], 2)).mean()  # noqa: E731
+    assert jit(moved) < 0.5 * jit(foot[:, 0])  # the jitter is gone
+    assert np.allclose(bf.heights(moved[run], n, d), 0.0, atol=1e-9)  # snapped to the floor
+    assert np.allclose(corr[:0], 0.0) and np.allclose(corr[105 + 16 :], 0.0)
+
+
+def test_pin_feet_median_hold_and_no_snap_options():
+    n, d = np.array([0.0, -1.0, 0.0]), -2.0
+    foot, stance = _creeping_foot()
+    transl = np.zeros((len(foot), 3))
+    held = foot[:, 0] + (bf.pin_feet(transl, foot, stance, n, d, follow_sigma=None) - transl)
+    assert np.ptp(held[15:105, 0]) < 1e-9  # constant target: pinned exactly
+    free = bf.pin_feet(transl, foot, stance, n, d) - transl
+    assert np.allclose(free[:, 1], 0.0)  # no vertical correction: the snap is off by default
+    snapped = bf.pin_feet(transl, foot, stance, n, d, snap_to_floor=True) - transl
+    assert snapped[60, 1] > 0.02  # the 3 cm float is closed when asked for
+
+
+def test_pin_feet_correction_sigma_smooths_the_correction():
+    n, d = np.array([0.0, -1.0, 0.0]), -2.0
+    foot, stance = _creeping_foot()
+    transl = np.zeros((len(foot), 3))
+    raw = bf.pin_feet(transl, foot, stance, n, d) - transl
+    smooth = bf.pin_feet(transl, foot, stance, n, d, correction_sigma=4.0) - transl
+    acc = lambda c: np.abs(np.diff(c[:, 0], 2)).mean()  # noqa: E731
+    assert acc(smooth) < 0.3 * acc(raw)  # the foot's jitter is no longer copied to the body
+
+
+def test_old_constant_target_with_short_ramp_steps_by_more_than_5mm():
+    """The first version (median hold, 5-frame ramp) pops on release: why the default changed."""
+    n, d = np.array([0.0, -1.0, 0.0]), -2.0
+    foot, stance = _creeping_foot()
+    transl = np.zeros((len(foot), 3))
+    old = bf.pin_feet(transl, foot, stance, n, d, ramp=5, follow_sigma=None)
+    assert np.abs(np.diff(old - transl, axis=0)).max() > 0.005
 
 
 def test_pin_feet_averages_over_both_feet_in_stance():

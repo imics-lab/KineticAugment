@@ -24,6 +24,7 @@ Metrics: `mean_acceleration`, `foot_skate_mm`, `floor_penetration_mm`, `head_abo
 from typing import Callable, List, Tuple
 
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
 from scipy.signal import savgol_filter
 from scipy.spatial.transform import Rotation
 
@@ -389,26 +390,42 @@ def pin_feet(
     stance: np.ndarray,
     n: np.ndarray,
     d: float,
-    ramp: int = 5,
+    ramp: int = 15,
+    follow_sigma: float = 8.0,
+    snap_to_floor: bool = False,
+    correction_sigma: float = 0.0,
 ) -> np.ndarray:
     """
     Translation with each stance foot held still. ``foot`` (T, 2, 3) are the foot positions
     under ``transl``, ``stance`` (T, 2) the stance masks.
 
-    On a stance run the foot's target is its median position over the run, snapped onto the
-    floor plane (n, d); the correction that moves the foot there is added to ``transl`` (so the
-    whole body moves). Both feet in stance: the average of their corrections. The correction
-    fades out over ``ramp`` frames on either side of a run (half-cosine), so the body does not
-    jump.
+    On a stance run the foot's target is its position low-passed over the run (a Gaussian of
+    ``follow_sigma`` frames, edges held), so the jitter goes but a slow creep is followed
+    instead of building an offset that pops on release; ``follow_sigma=None`` holds the run's
+    median position instead. With ``snap_to_floor`` (off by default: on the ETRI clips it raised
+    penetration and error for no skate gain) the target is also moved onto the floor plane
+    (n, d) along its normal: this lifts or lowers the stance foot vertically to the floor and
+    so moves the whole body with it. The correction that moves the foot to the target is
+    added to ``transl``. Both feet in stance: the weighted average of their corrections. The
+    correction fades out over ``ramp`` frames on either side of a run (half-cosine) and the two
+    feet's weights fade separately, so the body does not jump when one foot's stance ends.
+    ``correction_sigma`` (frames, 0 = off) low-passes the combined correction in time: without
+    it the foot's own jitter is copied into the whole body (the correction is target minus the
+    jittery foot), which raises the joints' acceleration.
     """
     T = len(transl)
     delta = np.zeros((T, 2, 3))
     weight = np.zeros((T, 2))
     for s in range(2):
         for a, b in _runs(stance[:, s]):
-            target = np.median(foot[a:b, s], axis=0)
-            target = target - n * (target @ n - d)
-            delta[a:b, s] = target - foot[a:b, s]
+            run = foot[a:b, s]
+            if follow_sigma is None:
+                target = np.tile(np.median(run, axis=0), (b - a, 1))
+            else:
+                target = gaussian_filter1d(run, follow_sigma, axis=0, mode="nearest")
+            if snap_to_floor:
+                target = target - np.outer(target @ n - d, n)
+            delta[a:b, s] = target - run
             weight[a:b, s] = 1.0
             for k in range(1, ramp + 1):
                 w = 0.5 * (1 + np.cos(np.pi * k / (ramp + 1)))
@@ -418,6 +435,8 @@ def pin_feet(
                         delta[idx, s] = delta[edge, s]
     total = weight.sum(axis=1)
     mean = np.einsum("ts,tsc->tc", weight, delta) / np.maximum(total, 1.0)[:, None]
+    if correction_sigma:
+        mean = gaussian_filter1d(mean, correction_sigma, axis=0, mode="nearest")
     return np.asarray(transl, dtype=np.float64) + mean
 
 
