@@ -139,3 +139,26 @@
 - [ ] **Step 1:** Script runs configurations `old_none`, `new_none`, `new_A`, `new_Aplus`, `new_B`, `new_C` (`--configs` to choose), `--max-clips 24`, `--limits configs/generation_limits_v2.yaml`, free mode, per-clip seed. Metrics per spec §4, including nearest-training-clip DTW distance on arm landmarks 11–16 (same gloss; numpy DTW, no new dependency) and the real-clip reference through the same checks. Resumable: skip clips whose per-clip JSON exists.
 - [ ] **Step 2:** Tests for metric helpers (DTW of identical sequences is 0; flicker count). Commit.
 - [ ] **Step 3 (coordinator):** run it in the background, then write `docs/Generation_Loop_Phase2b.md` with measured numbers only, targets met / not met.
+
+### Task 6: Angle bands that hold for new signers (added after the Phase 2b results)
+
+The v2 checker flags 0.98% of calibration frames but 10.9% of held-out signers' frames; angle
+violations are 320 of 424 held-out violations. Angle bands fitted on one set of signers are too
+narrow for others. Fix: widen angle bands by a separate margin chosen by signer-grouped
+cross-validation, and cache fits so recalibration does not refit.
+
+**Files:**
+- Modify: `src/kinetic_augment/generation/calibration.py`, `scripts/calibrate_checks.py`
+- Test: `tests/test_generation_calibration.py` (extend), `tests/test_calibrate_checks.py` (create if absent)
+
+**Interfaces:**
+- Consumes: `calibrate_budget`, `false_positive_rate`, `_BudgetFit`, `split_by_signer`, `FrameFitter.fit_window`, `SeedContext.from_frames`.
+- Produces:
+  - `calibrate_budget(..., angle_margin: Optional[float] = None)` — angle bands (and bend upper limits) widened by `angle_margin` of their width instead of `margin`; `None` keeps today's behaviour exactly. Recorded in `meta['angle_margin']`.
+  - `select_angle_margin(clips, fps, axes, seeds, signers: List[str], budget=0.01, target=0.015, folds=5, grid=(0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0), margin=0.1, window=None) -> Tuple[float, dict]` — splits clips into `folds` groups by signer (deterministic: sorted signers, round-robin); for each grid value in increasing order, for each fold calibrates with `calibrate_budget(..., angle_margin=g)` on the other folds and measures `false_positive_rate` on the held fold; pooled out-of-fold rate = flagged / frames over all folds. Returns the smallest grid value whose pooled rate ≤ `target` (or the largest grid value if none does) and a report `{grid value: {"oof_rate", "by_kind"}}`.
+  - `scripts/calibrate_checks.py`: `--workers N` (default 1; >1 fits clips in a process pool, one torch thread per worker, output order and log lines unchanged); `--fits-cache DIR` (default `data/generation_cache/fits_w{window}`; per-clip pickle of `(fits, fps, seed_context)`; reused when present, written after fitting); `--cv-target` (default 0.015) and `--folds` (default 5). The script runs `select_angle_margin` on the calibration clips (signers from `--csv`), then `calibrate_budget(..., angle_margin=chosen)` on all calibration clips, then the held-out false-positive rate as today. The report gains `angle_margin`, `cv` (per grid value) and `false_positive_held_out.by_kind`.
+
+- [ ] **Step 1: Failing tests** — `angle_margin=None` gives limits identical to today's call; a larger `angle_margin` gives wider angle bands and leaves speed/accel/residual limits unchanged at a fixed p; `select_angle_margin` on synthetic fits where one signer's angles are offset picks a larger margin than when all signers match, and returns the largest grid value when no value meets the target; folds are disjoint by signer. Script: fits cache round-trip (second run with the cache does no fitting — monkeypatch the fitter to raise), `--workers` parsing.
+- [ ] **Step 2–4: Run FAIL → implement → PASS; generation tests green.**
+- [ ] **Step 5: Commit** — `feat: signer cross-validated angle margin and cached fits for checker calibration`.
+- [ ] **Step 6 (coordinator):** recalibrate (`--max-clips 60`), report held-out false-positive rate against the ≤ 2% target, rerun the comparison's checks if the limits change, update `docs/Generation_Loop_Phase2b.md`.
