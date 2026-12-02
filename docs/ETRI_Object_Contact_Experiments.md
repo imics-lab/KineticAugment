@@ -30,8 +30,8 @@ Key numbers (latest round, pooled over clips and hands):
 |---|---|---|
 | O1 | fails | Often the whole person (see cross-cutting findings); `needs owner review` only on clips 24 left and 1 right |
 | O2 | fails | Smooth, but it smooths wrong boxes; 32 to 53 tracks on clip 29; track ids are not object identities |
-| O3 | needs owner review | Full coverage (0.95 to 1.00), but it segments the body or forearm on person-like boxes (leak 0.22 to 0.71); `works` only on clip 10 left (a mirror clip) |
-| O4 | needs owner review | Compact blobs where it fires, but coverage drops to 0.44 to 0.56 on clips 24 right and 29; `works` only on clip 10 right (mirror) |
+| O3 | needs owner review (fails on clip 1 and clip 10 right) | Full coverage (0.95 to 1.00). Per clip: `fails` on clip 1 left and right (body leak 0.65 and 0.71; clip 1 is the only rigid-object clip) and on clip 10 right (leak 0.58, mirror clip); `works` on clip 10 left (mirror clip); `needs owner review` on clips 24 and 29 (leak 0.22 to 0.42, it climbs the forearm or leg) |
+| O4 | needs owner review (fails on clips 1 and 29) | Compact blobs where it fires. Per clip: `fails` on clip 1 left and right (leak 0.56 and 0.68, IoU vs O1 0.45 and 0.62) and on clip 29 left and right (coverage 0.48 and 0.44); `works` on clip 10 right (mirror clip); `needs owner review` on clip 10 left (coverage 0.77) and clip 24 (coverage 0.93 left, 0.56 right) |
 
 Owner questions: what is the object in clips 24 and 29 (cloth or wiped area; laundry on the rack or in hand), and are O4's masks the right kind of mask. See O-1, O-2.
 
@@ -74,7 +74,7 @@ R1 to R2 distance after the fix round (in-grasp frames, O4): clip 24 left 74 mm,
 |---|---|---|
 | Depth alignment | fails | Gain over a constant depth is -1% to 17%; wrong-sign slopes on up to 98% of frames (clip 1) |
 | R2 depth-lifted cloud | fails | Inherits the alignment; z not usable. x and y do not depend on depth and are fine |
-| R3 box or cylinder | works (as a 2D primitive) | IoU 0.64 to 0.80 on clips 10, 24, 29; it is nearly a 2D result, since the box covers the mask's own pixels |
+| R3 box or cylinder | works (as a 2D primitive) | Works on clip 1 (left only; right has no valid frame), 24 and 29; clip 10 is `needs owner review` (mirror). IoU 0.49 to 0.80 (clip 1 left 0.49, clips 24 and 29 0.64 to 0.67); it is nearly a 2D result, since the box covers the mask's own pixels |
 | R1 hand-anchored point | needs owner review | Untestable: wrist rotation is unobserved, clip 10 is a mirror, R2 reference fails |
 | R4 rigid hand-relative pose | needs owner review | Same three caveats; the objects are also deformable |
 
@@ -89,7 +89,7 @@ Note: the first Task 5 report said R1 and R4 `fail` on clips 24 and 29 and `work
 | C3 | Min image-plane (world x, y) distance from hand vertices to the O4 mask points is under 3 cm; C3-3D uses full 3D distance to the R2 cloud |
 | C4 | Strict majority of C1, C2, C3, then hysteresis; C4-alt votes C1, C2, C3-3D |
 
-Sides use the nearest pose wrist everywhere, because the Hands23 left/right label disagrees with the nearest wrist on 24% of detections (clip 24) and 19% (clip 29).
+Sides use the nearest pose wrist everywhere, because the Hands23 left/right label disagrees with the nearest wrist on 24% of detections (clip 24) and 19% (clip 29). These are per-detection rates; the per-track rate is lower (clip 24 right O4 tracks 0.31, clip 24 left 0.03, clip 29 left 0.19 and right 0.08).
 
 Raw per-frame kappa against C1 (object), the primary view:
 
@@ -132,9 +132,9 @@ B3 own-stance skate (mm/frame): clip 1 1.98 to 1.19, clip 10 2.32 to 1.17. Jitte
 | B1 Savitzky-Golay | needs owner review | Jitter down 60 to 72%; clean on clips 1 and 10; +9 to +14 mm on 24 and 29 |
 | B2 head clamp | needs owner review | Single-clip evidence (clip 24); the literal test (head above shoulders) was never failed even raw |
 | B3 foot pin | needs owner review | Clip 10 and 1 skate falls, jitter +4 to +5%; no stance on 24 and 29 |
-| Stacked | needs owner review | Jitter 51 to 72% lower, but clip 29 hands +13.5 mm |
+| Stacked | needs owner review | Jitter about 54 to 72% lower, but clip 29 hands +13.5 mm |
 
-The smoothing filters also push legs through the floor in places (clip 10 max 17 to 81 mm). Questions: B-1, B-2.
+The smoothing filters also push legs through the floor in places (clip 10 max penetration 17 mm raw, 81 mm with one-euro, 83 mm with SG, 82 mm stacked). Questions: B-1, B-2.
 
 ## Cross-cutting findings
 
@@ -143,7 +143,7 @@ The smoothing filters also push legs through the floor in places (clip 10 max 17
 3. **The wrist rotation is unobserved.** MediaPipe misses the hands on ETRI, so the cached local rotation of joints 20 and 21 is zero on nearly every grasp frame (hand_valid 0 to 8% on clips 10, 24, 29; the exception is clip 1 left, 91%). The wrist frame is then just the elbow chain. R1 and R4 cannot be judged until the hand orientation is observed.
 4. **The objects are deformable.** A cloth being wiped and laundry on a rack are not rigid, so a rigid hand-relative pose (R4) is the wrong model. Only clip 1 (a fork) has a rigid object.
 5. **Clip 10 is a mirror reflection.** Hands23 detects the mirrored hands, so object tracks sit on the reflection. Its R1 and R4 passes (world std 4 to 6 mm) are uninformative; its object-based contact results are meaningless. C1 is unaffected.
-6. **C3 reduces to mask overlap.** Occlusion gives a 0 mm image-plane distance (median hand-to-object distance 0.4 to 0.7 mm on clips 24 and 29), so C3 cannot tell contact from overlap along the camera axis.
+6. **C3 reduces to mask overlap.** Occlusion gives a near-0 mm image-plane distance: the median hand-to-object distance is 0.35 to 0.67 mm on 24 left, 29 left and 29 right (and 0.65 mm on clip 1 right). The exception is clip 24 right, 233.9 mm (clip 1 left 60.8 mm). So C3 cannot tell contact from overlap along the camera axis where the hand sits on the mask.
 
 ## What to use now
 
@@ -167,9 +167,9 @@ The smoothing filters also push legs through the floor in places (clip 10 max 17
 
 ## Datasets
 
-**ETRI access.** The full ETRI-Activity3D needs an account on ETRI's NANUM portal, a signed and scanned agreement uploaded per data post, and ETRI's approval. The posts are RGB (10 parts of about 35 GB, 10 subjects each), Depth (4.1 TB) and Skeleton+BodyIndex (64.1 GB, 4 parts). Alternatively, ETRI will copy the data to a mailed external hard drive (4.44 TB). The owner is starting that process.
+**ETRI access.** From ETRI's download guideline ([PDF, dated 2021-02](https://ai4robot.github.io/resources/etri-activity3d-guideline.pdf)): the full ETRI-Activity3D needs an account on ETRI's NANUM portal, a signed and scanned agreement uploaded per data post, and ETRI's approval. The posts are RGB (296.4 GB in 10 files of about 34 to 37 GB, 10 subjects each), Depth map (4.1 TB in 100 files) and Skeleton+BodyIndex (64.1 GB in 4 files). Alternatively, ETRI will copy the data to a mailed external hard drive (4.44 TB for the full set). The owner is starting that process.
 
-**Kinect skeletons.** The dataset ships Kinect v2 3D skeletons (25 joints, CSV, about 21 GB). That is body only: no fingers beyond hand-tip and thumb, and no face. It is useful as a metric 3D reference for checking the SMPL-X fit's depth.
+**Kinect skeletons.** From the [project page](https://ai4robot.github.io/etri-activity3d/): the dataset ships Kinect v2 3D skeletons (25 joints, CSV, 20.83 GB). That is body only: no fingers beyond hand-tip and thumb, and no face. It is useful as a metric 3D reference for checking the SMPL-X fit's depth.
 
 **Alternatives** (`docs/augmentation-evidence/reports/ADL datasets with objects and 3D labels.md`): the top picks are ParaHome (home ADL, SMPL-X, object 6D pose, per-frame contact, open download; the README lists no RGB), Toyota Smarthome (real elderly ADL, RGB and 3D skeletons, no objects or contact) and BEHAVE (RGB-D, SMPL plus object plus contact, non-commercial; lab-ish carrying, not fine ADL).
 
@@ -189,7 +189,7 @@ From the controller rulings and the deferred review minors.
 | Depth | float32 full-clip copy in the stability metric; CPU fallback load event drops the exception text; fallback never triggered in the real run |
 | Body | Swing-only cone can exceed 45/50 combined; one-euro mixes units; the error against noisy input penalises smoothing; vertical snap is off by default; the 1.05 jitter gate is not disclosed in the report; stacked clip 10 penetration max 82 mm against 17 mm raw is undiscussed |
 | 3D | The linearisation `z = a*inv + b` is assumed; the `a < 0` drop rule selects flattering frames (clip 1 keeps 3 of 143); flat clouds make R3's third axis arbitrary; R3 is judged in 2D |
-| 3D | Hands23 side vs nearest wrist: a track uses the majority side, not per-frame switching; 31% of 24 right tracks mismatch |
+| 3D | Hands23 side vs nearest wrist: a track uses the majority side, not per-frame switching; the per-track mismatch is 0.31 on clip 24 right (O4), against 24% per detection on clip 24 overall |
 | Contact | No labels; kappa(C4, C1) is self-referential since C4 votes C1; the 0 cm sweep row is degenerate; the raw C1 uses `pose_observed` as a visibility proxy and differs from the cached windows by up to 9% of frames on clip 24; redundancy flag is keyed to C2 only |
 | General | Four clips only; a single rigid object (clip 1); a mirror clip; no ground truth anywhere |
 
