@@ -238,3 +238,107 @@ def leak_fraction(mask: np.ndarray, silhouette: np.ndarray, exclude: np.ndarray)
     if n == 0:
         return float("nan")
     return float(np.count_nonzero(mask & silhouette & ~exclude) / n)
+
+
+# ---------------------------------------------------------------- contact methods (Task 6)
+def cohens_kappa(a, b) -> float:
+    """Cohen's kappa between two binary per-frame signals.
+
+    Frames where either signal is NaN are ignored. NaN when no frame remains or when the chance
+    agreement is 1 (both signals constant and equal), where kappa is undefined.
+    """
+    a = np.asarray(a, float)
+    b = np.asarray(b, float)
+    ok = np.isfinite(a) & np.isfinite(b)
+    a, b = a[ok] > 0.5, b[ok] > 0.5
+    n = len(a)
+    if n == 0:
+        return float("nan")
+    po = float(np.mean(a == b))
+    pe = float(a.mean() * b.mean() + (1 - a.mean()) * (1 - b.mean()))
+    if pe >= 1.0:
+        return float("nan")
+    return (po - pe) / (1 - pe)
+
+
+def windows_to_flags(windows, hand: str, n_frames: int) -> np.ndarray:
+    """Per-frame bool flags of one hand from windows with ``hand``, ``start`` and ``end`` (inclusive)."""
+    flags = np.zeros(n_frames, bool)
+    for w in windows:
+        if w.hand == hand:
+            flags[max(w.start, 0) : max(w.end + 1, 0)] = True
+    return flags
+
+
+def majority_vote(*flags) -> np.ndarray:
+    """Per-frame strict majority of the bool signals (a tie is not a majority)."""
+    if not flags:
+        raise ValueError("majority_vote needs at least one signal")
+    stack = np.stack([np.asarray(f, bool) for f in flags])
+    return stack.sum(axis=0) * 2 > len(flags)
+
+
+def disagreement_fraction(*flags) -> float:
+    """Fraction of frames where the signals are not all equal."""
+    stack = np.stack([np.asarray(f, bool) for f in flags])
+    if stack.shape[1] == 0:
+        return float("nan")
+    return float(np.mean(stack.any(axis=0) & ~stack.all(axis=0)))
+
+
+def mask_coverage(mask: np.ndarray, box) -> float:
+    """Fraction of a normalised box (x0, y0, x1, y1) covered by a bool mask; NaN for an empty box."""
+    h, w = mask.shape
+    x0, x1 = int(np.floor(box[0] * w)), int(np.ceil(box[2] * w))
+    y0, y1 = int(np.floor(box[1] * h)), int(np.ceil(box[3] * h))
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return float("nan")
+    x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, w), min(y1, h)
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    return (
+        float(mask[y0:y1, x0:x1].mean())
+        * (x1 - x0)
+        * (y1 - y0)
+        / ((box[2] - box[0]) * w * (box[3] - box[1]) * h)
+    )
+
+
+def box_coverage(obj_box, hand_box) -> float:
+    """Fraction of ``hand_box`` covered by ``obj_box`` (same units); NaN for an empty hand box."""
+    hand_area = _area(hand_box)
+    if hand_area <= 0:
+        return float("nan")
+    iw = min(obj_box[2], hand_box[2]) - max(obj_box[0], hand_box[0])
+    ih = min(obj_box[3], hand_box[3]) - max(obj_box[1], hand_box[1])
+    if iw <= 0 or ih <= 0:
+        return 0.0
+    return float(iw * ih / hand_area)
+
+
+def valid_track_frames(has_mask, track_id, min_len: int) -> np.ndarray:
+    """Frames that belong to a track run of at least ``min_len`` frames.
+
+    A run is a stretch of frames with a mask and one constant track id (a change of id splits it).
+    """
+    has = np.asarray(has_mask, bool)
+    tid = np.asarray(track_id)
+    keep = np.zeros(len(has), bool)
+    for lo, hi in track_runs(has):
+        start = lo
+        for t in range(lo + 1, hi + 1):
+            if t == hi or tid[t] != tid[t - 1]:
+                if t - start >= min_len:
+                    keep[start:t] = True
+                start = t
+    return keep
+
+
+def precision_recall_f1(pred, truth) -> Tuple[float, float, float]:
+    """Frame-wise precision, recall and F1 of a bool signal against labels (NaN where undefined)."""
+    pred, truth = np.asarray(pred, bool), np.asarray(truth, bool)
+    tp = float(np.sum(pred & truth))
+    p = tp / pred.sum() if pred.sum() else float("nan")
+    r = tp / truth.sum() if truth.sum() else float("nan")
+    f = 2 * p * r / (p + r) if np.isfinite(p) and np.isfinite(r) and p + r > 0 else float("nan")
+    return float(p), float(r), float(f)

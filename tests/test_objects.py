@@ -213,3 +213,97 @@ def test_boxes_to_mask_and_leak_fraction():
     # mask inside sil: columns 2,3 (8 px); minus hand box rows 0-1 cols 2,3 (4 px) -> 4
     assert ob.leak_fraction(mask, sil, ex) == pytest.approx(4 / 16)
     assert np.isnan(ob.leak_fraction(np.zeros((4, 8), bool), sil, ex))
+
+
+# ---------------------------------------------------------------- contact methods (Task 6)
+def test_cohens_kappa_perfect_and_chance():
+    a = np.array([1, 1, 0, 0, 1, 0], bool)
+    assert ob.cohens_kappa(a, a) == pytest.approx(1.0)
+    assert ob.cohens_kappa(a, ~a) == pytest.approx(-1.0)
+    rng = np.random.default_rng(0)
+    x, y = rng.random(20000) < 0.5, rng.random(20000) < 0.5
+    assert abs(ob.cohens_kappa(x, y)) < 0.05
+
+
+def test_cohens_kappa_known_value():
+    # 2x2 table: both yes 20, a-only 5, b-only 10, both no 15 -> po 0.7, pe 0.5, kappa 0.4
+    a = np.array([1] * 25 + [0] * 25, bool)
+    b = np.array([1] * 20 + [0] * 5 + [1] * 10 + [0] * 15, bool)
+    assert ob.cohens_kappa(a, b) == pytest.approx(0.4)
+
+
+def test_cohens_kappa_degenerate_and_nan():
+    z = np.zeros(10, bool)
+    assert np.isnan(ob.cohens_kappa(z, z))  # chance agreement is 1: undefined
+    assert np.isnan(ob.cohens_kappa(z[:0], z[:0]))
+    a = np.array([1, 0, 1, 0], float)
+    b = np.array([1, 0, np.nan, 1], float)  # the NaN frame is ignored: [1,0,_,0] vs [1,0,_,1]
+    assert ob.cohens_kappa(a, b) == pytest.approx(ob.cohens_kappa(a[[0, 1, 3]], b[[0, 1, 3]]))
+
+
+def test_windows_to_flags_inclusive_end_and_hand():
+    class W:
+        def __init__(self, hand, start, end):
+            self.hand, self.start, self.end = hand, start, end
+
+    wins = [W("left", 2, 4), W("right", 0, 1), W("left", 8, 20)]
+    left = ob.windows_to_flags(wins, "left", 10)
+    assert left.tolist() == [0, 0, 1, 1, 1, 0, 0, 0, 1, 1]
+    assert ob.windows_to_flags(wins, "right", 3).tolist() == [1, 1, 0]
+    assert not ob.windows_to_flags([], "left", 4).any()
+
+
+def test_majority_vote():
+    a = np.array([1, 1, 0, 0], bool)
+    b = np.array([1, 0, 1, 0], bool)
+    c = np.array([1, 0, 0, 0], bool)
+    assert ob.majority_vote(a, b, c).tolist() == [True, False, False, False]
+    # a tie (even count) is not a majority
+    assert ob.majority_vote(a, b).tolist() == [True, False, False, False]
+    with pytest.raises(ValueError):
+        ob.majority_vote()
+
+
+def test_disagreement_fraction():
+    a = np.array([1, 1, 0, 0], bool)
+    b = np.array([1, 0, 0, 0], bool)
+    c = np.array([1, 1, 0, 1], bool)
+    assert ob.disagreement_fraction(a, a) == 0.0
+    assert ob.disagreement_fraction(a, b, c) == pytest.approx(0.5)  # frames 1 and 3 differ
+
+
+def test_mask_coverage_of_box():
+    m = np.zeros((20, 40), bool)
+    m[0:10, 0:10] = True
+    # box (0,0)-(0.5,0.5) normalised = pixels 0..20 x 0..10: 10x10 of 20x10 is covered
+    assert ob.mask_coverage(m, (0.0, 0.0, 0.5, 0.5)) == pytest.approx(0.5)
+    assert ob.mask_coverage(m, (0.5, 0.5, 1.0, 1.0)) == 0.0
+    assert ob.mask_coverage(m, (0.0, 0.0, 0.25, 0.5)) == pytest.approx(1.0)
+    assert np.isnan(ob.mask_coverage(m, (0.3, 0.3, 0.3, 0.3)))  # empty box
+
+
+def test_box_coverage_of_box():
+    hand = (0, 0, 10, 10)
+    assert ob.box_coverage((0, 0, 10, 10), hand) == pytest.approx(1.0)
+    assert ob.box_coverage((5, 0, 20, 10), hand) == pytest.approx(0.5)
+    assert ob.box_coverage((20, 20, 30, 30), hand) == 0.0
+    assert np.isnan(ob.box_coverage((0, 0, 1, 1), (3, 3, 3, 3)))
+
+
+def test_valid_track_frames_drops_short_and_splits_on_id():
+    has = np.array([1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1], bool)
+    tid = np.array([0, 0, 0, 0, 1, 1, 1, -1, 2, 2, 2])
+    # run 0-3 (4 frames, too short), 4-6 (3, too short) with min_len 5: nothing survives
+    assert not ob.valid_track_frames(has, tid, 5).any()
+    assert ob.valid_track_frames(has, tid, 3).tolist() == [1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1]
+    assert ob.valid_track_frames(has, tid, 4).tolist() == [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+
+
+def test_precision_recall_f1():
+    pred = np.array([1, 1, 0, 0, 1], bool)
+    truth = np.array([1, 0, 0, 1, 1], bool)
+    p, r, f = ob.precision_recall_f1(pred, truth)
+    assert (p, r) == pytest.approx((2 / 3, 2 / 3))
+    assert f == pytest.approx(2 / 3)
+    p, r, f = ob.precision_recall_f1(np.zeros(3, bool), np.zeros(3, bool))
+    assert np.isnan(p) and np.isnan(r) and np.isnan(f)

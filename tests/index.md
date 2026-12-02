@@ -19,7 +19,7 @@ Run with `pytest tests/` from the repo root.
 | `test_run_hands23.py` | Tests the Hands23 runner's output helpers: crop-to-frame boxes, held and second objects, per-clip counts |
 | `test_run_standin_loop.py` | Tests the stand-in loop script: deterministic clip choice and a one-clip teacher-mode smoke run (needs SMPL-X) |
 | `test_contact.py` | Hands23 contact track, side matching, window rule, take/mirror, labelled comparison and labels file (pure numpy) |
-| `test_objects.py` | Tests for the object track helpers (IoU, mask to box, gap fill, split rules and smoothing, prompt frames, person filter, negative points, leak fraction, jitter, area CV, mask packing) |
+| `test_objects.py` | Tests for the object track helpers (IoU, mask to box, gap fill, split rules and smoothing, prompt frames, person filter, negative points, leak fraction, jitter, area CV, mask packing, Cohen's kappa, window flags, majority vote, coverage, track filter, P/R/F1) |
 | `test_object3d.py` | Tests for the 3D object maths (back-projection round trip, robust affine fit, PCA box and cylinder, axis alignment, smoothing, wrist frame, rigidity, jitter, hull IoU, cloud subsampling) |
 | `test_body_fix.py` | Tests for the body_fix helpers (quaternion continuity, filters, swing-twist clamp, floor RANSAC, stance detection, foot pinning, metrics) |
 | `test_converter.py` | Tests the V1 converter contract and its round trip through SMPL-X |
