@@ -7,6 +7,7 @@ Output (git-ignored) in ``data/etri_activity3d/experiments/depth/``: ``<n>_depth
 Depth is raw relative inverse depth (larger = nearer), with no per-frame normalisation.
 """
 
+import argparse
 import json
 import os
 import time
@@ -45,6 +46,20 @@ def load_model(device: torch.device):
         device = torch.device("cpu")
         model = AutoModelForDepthEstimation.from_pretrained(str(DEPTH_DIR)).to(device).eval()
     return processor, model, device
+
+
+def predict_safe(state: dict, rgb: np.ndarray) -> np.ndarray:
+    """Predict one frame; on RuntimeError move the model to cpu, retry, and record the fallback."""
+    try:
+        return predict(state["processor"], state["model"], state["device"], rgb)
+    except RuntimeError as exc:
+        if state["device"].type == "cpu":
+            raise
+        print(f"depth predict on {state['device']} failed ({exc}); moving model to cpu")
+        state["fallbacks"].append({"from": str(state["device"]), "error": str(exc)[:300]})
+        state["device"] = torch.device("cpu")
+        state["model"] = state["model"].to(state["device"])
+        return predict(state["processor"], state["model"], state["device"], rgb)
 
 
 def predict(processor, model, device, rgb: np.ndarray) -> np.ndarray:
@@ -94,9 +109,11 @@ def save_review(n: int, frames_rgb: list, depths: list, idx: list) -> Path:
     return path
 
 
-def run_clip(n: int, processor, model, device) -> dict:
+def run_clip(n: int, state: dict, max_frames: int = 0) -> dict:
     cap = cv2.VideoCapture(str(VIDEO_DIR / f"{n}_RGB.mp4"))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    if max_frames:
+        total = min(total, max_frames)
     review_idx = {total // 6, total // 2, (5 * total) // 6}
     maps, kept, review_rgb, review_depth, review_ids = [], [], [], [], []
     elapsed = 0.0
@@ -107,7 +124,7 @@ def run_clip(n: int, processor, model, device) -> dict:
             break
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         start = time.perf_counter()
-        d = predict(processor, model, device, rgb)
+        d = predict_safe(state, rgb)
         elapsed += time.perf_counter() - start
         maps.append(d.astype(np.float16))
         kept.append(i)
@@ -116,6 +133,8 @@ def run_clip(n: int, processor, model, device) -> dict:
             review_depth.append(d)
             review_ids.append(i)
         i += 1
+        if max_frames and i >= max_frames:
+            break
     cap.release()
     inv = np.stack(maps)
     np.savez_compressed(OUT_DIR / f"{n}_depth.npz", inv_depth=inv, frames=np.array(kept))
@@ -127,21 +146,31 @@ def run_clip(n: int, processor, model, device) -> dict:
         "inv_depth_shape": list(inv.shape),
         "inv_depth_range": [float(inv.min()), float(inv.max())],
         "temporal_stability": temporal_stability(inv),
-        "review_jpeg": str(review.relative_to(ROOT)),
+        "review_jpeg": str(review.relative_to(ROOT) if review.is_relative_to(ROOT) else review),
     }
     print(f"clip {n}: {stats}")
     return stats
 
 
 def main() -> None:
+    global OUT_DIR
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--clips", type=int, nargs="*", default=list(CLIPS))
+    parser.add_argument("--max-frames", type=int, default=0, help="limit frames per clip (test)")
+    parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
+    args = parser.parse_args()
+    OUT_DIR = args.out_dir
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     processor, model, device = load_model(device)
     print(f"device: {device}")
-    clips = {str(n): run_clip(n, processor, model, device) for n in CLIPS}
+    state = {"processor": processor, "model": model, "device": device, "fallbacks": []}
+    clips = {str(n): run_clip(n, state, args.max_frames) for n in args.clips}
     metrics = {
         "model": "depth_anything_v2_small",
-        "device": str(device),
+        "device": str(state["device"]),
+        "cpu_fallback_events": state["fallbacks"],
+        "cpu_fallback_happened": bool(state["fallbacks"]),
         "depth_semantics": (
             "raw relative inverse depth (larger = nearer), bilinear resize to 480x270, "
             "no per-frame normalisation"
