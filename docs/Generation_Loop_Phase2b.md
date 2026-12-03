@@ -4,7 +4,8 @@ Measured 2026-12-01/02. Design: `docs/superpowers/specs/2026-11-30-improved-gene
 Code: `src/kinetic_augment/generation/{skeleton_tree,chunk_diffusion,checks,calibration,plausibility,fixers,loop}.py`;
 scripts `scripts/calibrate_checks.py`, `scripts/train_chunk_model.py`, `scripts/run_fixer_comparison.py`.
 Raw results (gitignored): `data/generation_cache/phase2b/` (per clip and config JSON plus
-`comparison_report.json`) and `data/generation_cache/calibration_v2_report.json`.
+`comparison_report.json`), `data/generation_cache/calibration_v2_report.json` and
+`data/generation_cache/calibration_v2_cv_report.json`.
 
 ## Summary
 
@@ -13,7 +14,8 @@ Raw results (gitignored): `data/generation_cache/phase2b/` (per clip and config 
   (old: 1.087) and its jitter (2.59 m/s²) is close to real clips (2.46).
 - The checker v2 does **not** transfer to new signers: 1% of calibration frames are flagged by
   construction, but 10.9% of held-out real frames (13.3% on the 24 comparison clips). Joint-angle
-  limits cause almost all of it. Target (≤ 2%) missed.
+  limits cause almost all of it. Widening the angle bands by a signer cross-validated margin
+  brings it to 2.7%: close to, but still above, the ≤ 2% target.
 - The fixer comparison has almost no signal. The new model produced only 3 flagged frames in
   709, so A, A+, B and C each acted on 2 frames, in two clips of one gloss ("computer"), and none
   of them made those frames pass. No ranking of the fixers can be drawn from this run.
@@ -37,6 +39,31 @@ per frame measured alone in Task 2; the parallel figure is inflated by contentio
 
 Reading: per-joint angle bands fitted on one set of signers are too narrow for new signers. The new
 checks (bone, jump) carry little of the false-positive load.
+
+### 1b. Recalibration with signer cross-validated angle margin (Task 6)
+
+Same 60 + 60 clips, budget 1%, angle bands widened by a margin chosen with 5 signer-grouped folds
+on the calibration clips (target out-of-fold rate 1.5%). Limits:
+`configs/generation_limits_v2_cv.yaml`; report `data/generation_cache/calibration_v2_cv_report.json`.
+
+| Angle margin | Out-of-fold rate | Angle flags (out of fold) |
+|---|---|---|
+| 0.1 | 3.00% | 30 |
+| 0.25 to 3.0 | 2.43% | 0 |
+
+No margin reached 1.5%, so the rule picked the largest (3.0). Any margin from 0.25 gives the same
+rate; the rest of the out-of-fold load is speed 69, accel 64, jump 14, bone 12, residual 2.
+
+| | Frames | Flagged | Rate |
+|---|---|---|---|
+| Held-out signers, v2 | 2,805 | 306 | 10.9% |
+| Held-out signers, v2 + CV margin | 2,805 | 77 | **2.7%** |
+
+Held-out violations by kind: residual 32, accel 28, speed 18, bone 14, jump 6, angle 0. Those
+non-angle counts are unchanged from v2, so the margin removed exactly the angle false positives.
+Flagged joints are mostly the wrists (16, 17: 20 each). Fit cost 2.0 s per frame per worker
+(2 workers). Target (≤ 2%) still missed by 0.7 points; the next lever is the speed and accel
+thresholds, not angles.
 
 ## 2. Comparison: generators × fixers
 
@@ -66,7 +93,7 @@ not the generator or fixer.
 
 | Target | Result |
 |---|---|
-| Checker held-out false-positive rate ≤ 2% | **Missed**: 10.9% (13.3% on the comparison clips) |
+| Checker held-out false-positive rate ≤ 2% | **Missed**: 10.9% with v2; 2.7% with the CV angle margin |
 | New model flag rate within 2× real | Met (0.4% vs 13.3%; far below) |
 | New model arm growth 1.00 ± 0.02 | Met: 0.997 |
 | After-fix failure rate below A's | Not testable: 2 flagged frames per config, all fixers left both failing |
@@ -79,8 +106,9 @@ not the generator or fixer.
    directions removed the arm stretch (1.087 → 0.997) and nearly all checker flags. Hand
    hysteresis cut flicker below real (1.2 vs 3.3 per clip).
 2. **The checker's angle limits are the weak part.** They flag one real held-out frame in ten.
-   Next step (agreed): calibrate angle bands with signers held out (or widen per joint) so the
-   held-out rate reaches ≤ 2%, and cache the fits so recalibration is cheap.
+   Calibrating an angle margin with signers held out (section 1b) removed every angle false
+   positive and cut the held-out rate to 2.7%. The remaining load is wrist speed and acceleration,
+   fit residual and bone checks. The comparison in section 2 still uses the v2 limits.
 3. **The fixers are untested on real failures.** The new model rarely fails, so this setup cannot
    rank them. A meaningful test needs frames that fail: either the old model's output (30.5%
    flagged) through each fixer, or injected faults (bone stretch, joint jumps) on the new model.
