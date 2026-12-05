@@ -21,6 +21,7 @@ import csv
 import json
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -135,12 +136,22 @@ def pool_rows(rows: List[dict]) -> dict:
         return sum(r[num] for r in rows) / d if d else None
 
     fixes = sum(r["fixes"] for r in rows)
+    flagged_by_kind: Counter = Counter()
+    failed_by_kind: Counter = Counter()
+    for r in rows:
+        for e in r.get("flagged_frames") or []:
+            kinds = set(e["kinds"])
+            flagged_by_kind.update(kinds)
+            if not e["passes_after_fix"]:
+                failed_by_kind.update(kinds)
     tries_n = sum(r["tries_n"] for r in rows)
     return {
         "clips": len(rows),
         "frames_checked": sum(r["checked"] for r in rows),
         "raw_flag_rate": ratio("flagged", "checked"),
         "after_fix_failure_rate": ratio("failed_after", "checked"),
+        "flagged_frames_by_kind": dict(flagged_by_kind),
+        "after_fix_failures_by_kind": dict(failed_by_kind),
         "fixes_per_clip": fixes / len(rows) if rows else None,
         "jitter": mean("jitter"),
         "bone_cv": mean("bone_cv"),
@@ -176,6 +187,23 @@ def clip_row(cid, gloss, frames, k, fps, checked, flagged, failed_after, fixes, 
         "fallbacks": 0,
         **extra,
     }
+
+
+def flagged_frames(log: List[dict]) -> List[dict]:
+    """Per flagged frame: ``t``, violation ``kinds`` and ``joints``, and ``passes_after_fix``."""
+    out = []
+    for e in log:
+        if e["unchecked"] or not e["violations"]:
+            continue
+        out.append(
+            {
+                "t": e["t"],
+                "kinds": sorted({v["kind"] for v in e["violations"]}),
+                "joints": sorted({int(v["joint"]) for v in e["violations"]}),
+                "passes_after_fix": e["passes_after_fix"],
+            }
+        )
+    return out
 
 
 def log_counts(log: List[dict], track_fixes: bool):
@@ -375,7 +403,9 @@ def main(argv=None) -> None:
                 seed_context=seed_ctx,
             )
             counts = log_counts(res.log, track_fixes=not cfg.endswith("_none"))
-            row = clip_row(cid, gloss, res.frames, K, fps, *counts, {})
+            row = clip_row(
+                cid, gloss, res.frames, K, fps, *counts, {"flagged_frames": flagged_frames(res.log)}
+            )
             row["tries_sum"], row["tries_n"] = sum(rec.tries), len(rec.tries)
             row["fallbacks"] = sum(rec.fallbacks)
             write(cfg, res.frames, row)

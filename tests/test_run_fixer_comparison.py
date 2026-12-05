@@ -13,6 +13,7 @@ from run_fixer_comparison import (  # noqa: E402
     ALL_CONFIGS,
     build_parser,
     dtw_distance,
+    flagged_frames,
     flicker_count,
     log_counts,
     parse_configs,
@@ -121,3 +122,31 @@ def test_pool_rows_weights_rates_by_frames_and_means_clip_metrics():
 def test_pool_rows_without_fixes_has_no_fallback_share():
     p = pool_rows([_row(10, 2, 2, 0, 1.0)])
     assert p["fallback_share"] is None and p["mean_tries"] is None
+
+
+def test_flagged_frames_records_kinds_joints_and_outcome():
+    v = lambda kind, joint: {"kind": kind, "joint": joint}  # noqa: E731
+    log = [
+        {"t": 16, "unchecked": True, "violations": [v("angle", 3)], "passes_after_fix": None},
+        {"t": 17, "unchecked": False, "violations": [], "passes_after_fix": None},
+        {
+            "t": 18,
+            "unchecked": False,
+            "violations": [v("angle", 16), v("speed", 16), v("angle", 17)],
+            "passes_after_fix": False,
+        },
+    ]
+    assert flagged_frames(log) == [
+        {"t": 18, "kinds": ["angle", "speed"], "joints": [16, 17], "passes_after_fix": False}
+    ]
+
+
+def test_pool_rows_counts_after_fix_failures_by_kind():
+    a = _row(10, 2, 1, 2, 1.0)
+    a["flagged_frames"] = [
+        {"t": 1, "kinds": ["angle", "speed"], "joints": [1], "passes_after_fix": False},
+        {"t": 2, "kinds": ["angle"], "joints": [1], "passes_after_fix": True},
+    ]
+    p = pool_rows([a, _row(10, 0, 0, 0, 1.0)])
+    assert p["flagged_frames_by_kind"] == {"angle": 2, "speed": 1}
+    assert p["after_fix_failures_by_kind"] == {"angle": 1, "speed": 1}
