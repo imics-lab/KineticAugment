@@ -248,7 +248,7 @@ def test_select_angle_margin_larger_when_a_signer_differs():
     assert rep_diff[3.0]["oof_rate"] <= rep_diff[0.1]["oof_rate"]
 
 
-def test_select_angle_margin_returns_largest_when_target_unreachable():
+def test_select_angle_margin_returns_smallest_minimum_when_target_unreachable():
     from kinetic_augment.generation.calibration import select_angle_margin
 
     axes = _axes()
@@ -256,7 +256,22 @@ def test_select_angle_margin_returns_largest_when_target_unreachable():
     m, rep = select_angle_margin(
         clips, fps, axes, seeds, signers, target=0.0, folds=4, grid=(0.1, 0.5, 1.0)
     )
-    assert m == 1.0 and rep[1.0]["oof_rate"] > 0.0
+    rates = [rep[g]["oof_rate"] for g in (0.1, 0.5, 1.0)]
+    assert min(rates) > 0.0
+    assert m == min(g for g, r in zip((0.1, 0.5, 1.0), rates) if r <= min(rates) + 1e-12)
+
+
+def test_select_angle_margin_unreachable_ties_pick_smallest(monkeypatch):
+    from kinetic_augment.generation import calibration as cal
+
+    monkeypatch.setattr(
+        cal, "false_positive_rate", lambda *a, **k: {"frames": 10, "flagged": 2, "by_kind": {}}
+    )
+    clips, fps, seeds, signers = _signer_clips([0.0, 0.0, 0.0, 0.0])
+    m, _ = cal.select_angle_margin(
+        clips, fps, _axes(), seeds, signers, target=0.0, folds=4, grid=(0.1, 0.5, 3.0)
+    )
+    assert m == 0.1
 
 
 def test_signer_folds_are_disjoint_and_deterministic():

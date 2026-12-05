@@ -5,8 +5,10 @@ Calibrate the generate-check-fix limits on cached real clips (Phase 0).
 Splits the cached clips by signer and fits every frame like the generation loop does:
 `FrameFitter.fit_window` over the frame and its preceding frames (body shape per clip). Each
 clip's seed context comes from its first 16 frames. Fits are cached per clip (`--fits-cache`) and
-can be spread over `--workers` processes. Picks the angle margin by signer-grouped cross-validation, then calibrates the limits on the calibration
-side with `calibrate_budget` (at most `--budget` of the frames flagged), measures the
+can be spread over `--workers` processes. Always runs the signer-grouped cross-validation that
+picks the angle margin (`--cv-target`; the v2 numbers in the Phase 2b doc reproduce with
+`--cv-target 1`, where the smallest grid value passes), then calibrates the limits on the
+calibration side with `calibrate_budget` (at most `--budget` of the frames flagged), measures the
 false-positive rate on the held-out signers and writes the limits YAML plus a JSON report (false
 positives by kind and joint, hand-written limit exceedances, seconds per frame).
 
@@ -80,7 +82,8 @@ def _fit_clips(ids, cache, skeleton, model_dir, label, window, workers=1, fits_c
     Clips found in ``fits_cache`` (a pickle of ``(fits, fps, seed_context)`` per clip) are not
     refitted; fresh fits are written there. With ``workers`` > 1 the missing clips are fitted in a
     process pool (one torch thread per worker); order and log lines match the serial run.
-    Returns (fits per clip, fps per clip, seed contexts, kept ids, frames, fit seconds, frames fitted).
+    Returns (fits per clip, fps per clip, seed contexts, kept ids, frames, fit seconds,
+    frames fitted).
     """
     cached = {}
     for cid in ids:

@@ -77,7 +77,10 @@ def _collect_samples(
     axes: np.ndarray,
     seeds: Optional[Sequence[SeedContext]] = None,
 ) -> _Samples:
-    """Measure every checked quantity on the kept clips (the part of calibration both versions share)."""
+    """Measure every checked quantity on the kept clips.
+
+    This is the part of calibration both versions share.
+    """
     out = _Samples()
     for i in keep:
         fits, dt = clips[i], 1.0 / fps[i]
@@ -411,7 +414,8 @@ def false_positive_rate(
     """Share of checkable frames flagged by ``check_frame`` on clips taken to be clean.
 
     A frame is checkable when the body or a hand was fitted. Each clip is walked in order with
-    its own history (and seed context, when given). ``by_kind`` and ``by_joint`` count violations (not frames).
+    its own history (and seed context, when given). ``by_kind`` and ``by_joint`` count violations
+    (not frames).
     """
     frames = flagged = 0
     depth = max(2, (limits.flicker_min_run or 0))  # history frames a check can look back on
@@ -472,8 +476,10 @@ def select_angle_margin(
     Clips are split into ``folds`` groups by signer (sorted signers, round-robin). For each grid
     value in increasing order and each fold, limits are calibrated with ``calibrate_budget`` on the
     other folds and ``false_positive_rate`` is measured on the held fold; the pooled rate is
-    flagged / frames over all folds. Returns the first grid value at or under ``target`` (the
-    largest if none is) and ``{grid value: {"oof_rate", "by_kind"}}``.
+    flagged / frames over all folds. Returns the first grid value at or under ``target``. If none
+    is, it returns the smallest grid value whose rate equals the minimum rate (ties within 1e-12),
+    so a huge margin that only disables the angle check is never chosen. Also returns
+    ``{grid value: {"oof_rate", "by_kind"}}``.
     """
     groups = _signer_folds(signers, folds)
     report: dict = {}
@@ -506,6 +512,9 @@ def select_angle_margin(
         report[g] = {"oof_rate": rate, "by_kind": dict(by_kind)}
         if chosen is None and rate <= target:
             chosen = g
+    if chosen is None and report:
+        best = min(r["oof_rate"] for r in report.values())
+        chosen = min(g for g, r in report.items() if r["oof_rate"] <= best + 1e-12)
     return (chosen if chosen is not None else max(grid)), report
 
 
