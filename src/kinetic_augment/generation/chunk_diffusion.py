@@ -6,7 +6,9 @@ A frame is the body root (left hip, 23) plus one unit direction per bone of the 
 tree and of each hand tree (`skeleton_tree`). The model predicts, from `k` context frames, a chunk
 of `horizon` frames: per frame the root's change from the last context frame (3), body directions
 (33x3) and hand directions (2x21x3). Decoding uses bone lengths fixed from the seed frames, so
-lengths cannot drift. Hands stay hand-local (centred on their mean, as MediaPipe gives them).
+lengths cannot drift. Hands stay hand-local and are centred on their mean. MediaPipe world hands
+are not (their mean sits about 2.4 cm from the hand origin), so the first generated frame shifts
+them by about that much.
 
 A landmark counts as missing only when it is not finite: MediaPipe world landmarks below the
 visibility threshold (the hips, the root, in about half the frames) are still usable estimates.
