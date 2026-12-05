@@ -10,6 +10,8 @@ Run with `pytest tests/` from the repo root.
 | `test_body_model.py` | Joint mapping, `SMPLXWrapper` (skipped without torch/models; joint counts, deprecated `num_joints`), `SMPLXParamsContainer` |
 | `test_legacy_converters.py` | Legacy image-space converters (`kinetic_augment.legacy`); pure numpy; deprecation warnings point to the converter |
 | `test_build_generation_cache.py` | Tests the generation-cache builder's `missing_videos` (skips clips already cached, sorted) |
+| `test_run_fixer_comparison.py` | Tests the Phase 2b comparison helpers (config parsing, DTW, flicker, log counts, flagged-frame records, pooling) on synthetic data |
+| `test_calibrate_checks.py` | Tests the calibration script's fits cache, workers and CV margin wiring |
 | `test_run_standin_loop.py` | Tests the stand-in loop script: deterministic clip choice and a one-clip teacher-mode smoke run (needs SMPL-X) |
 | `test_converter.py` | Tests the V1 converter contract and its round trip through SMPL-X |
 | `test_extract_world_landmarks.py` | Tests that a clip's extracted landmarks do not depend on the clip processed before it |
