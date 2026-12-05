@@ -44,7 +44,7 @@ CLIPS = (1, 10, 24, 29)
 HANDS = ct.HANDS  # ("left", "right"); index = anatomical side
 METHODS = ("C1", "C1-any", "C2", "C3", "C3-3D", "C4", "C4-alt")
 OBJECT_METHODS = ("C2", "C3", "C3-3D", "C4", "C4-alt")
-THRESH_CM = (0, 1, 3, 5)  # C3 threshold sensitivity
+THRESH_CM = (1, 3, 5)  # C3 threshold sensitivity; the 0 cm case is the overlap baseline
 REDUNDANT_SPREAD = 0.05  # positive-rate spread over 1 to 5 cm below this: threshold barely matters
 MIN_TRACK = 5  # ruling R7: O4 tracks shorter than this are dropped
 COVER_THRESH = 0.2
@@ -320,7 +320,7 @@ def clip_metrics(clip, res):
         d2 = np.nan_to_num(res["dist2d"][:, s], nan=np.inf)
         pos = {}
         for cm_ in THRESH_CM:
-            ft = d2 <= 0.0 if cm_ == 0 else d2 < cm_ / 100.0
+            ft = d2 < cm_ / 100.0
             pos[str(cm_)] = {
                 "positive_rate": float(ft.mean()),
                 "kappa_vs_c2": ob.cohens_kappa(ft, f["C2"]),

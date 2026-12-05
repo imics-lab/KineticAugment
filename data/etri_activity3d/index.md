@@ -15,6 +15,7 @@ here except this file is committed.
 | `cache/` | `<n>_full.npz` full-body round-trip results from `scripts/run_etri_round_trip.py` (generated, not committed) |
 | `report/` | `round_trip_report.md` and `.json` from the same script (generated, not committed) |
 | `contact_labels/` | Hand-labelled contact windows `<n>_contact_labels.json` (owner-made, not committed) |
+| `experiments/` | Generated outputs of `scripts/adl_objects/` (`objects/`, `depth/`, `body/`, `objects3d/`, `contact/`, `review/`: npz, `metrics.json`, review MP4s and JPEGs); not committed |
 | `index.md` | This index |
 
 Sample check (2026-11-25): pose found on 100% of frames in all four clips; hands found in two clips only

@@ -46,6 +46,8 @@ FRAMES_TMP = OUT / "_frames"
 SAM2_CKPT = ROOT / "models/sam2/sam2.1_hiera_small.pt"
 SAM2_CFG = "configs/sam2.1/sam2.1_hiera_s.yaml"
 CLIPS = (1, 10, 24, 29)
+KNOWN_MIRROR_CLIPS = (10,)  # Hands23 tracks the reflection in the bathroom mirror (reviewed by eye)
+MIRROR_CAVEAT = "mirror reflection: leak trivially 0"
 SIDES = ("left", "right")
 LONG_SIDE = 1024
 MASK_W, MASK_H = 480, 270
@@ -331,8 +333,38 @@ def fmt(x, d=2):
     return "n/a" if x is None else f"{x:.{d}f}"
 
 
-def method_verdicts(m):
+def apply_mirror_rule(v, clip):
+    """On a known mirror clip the mask sits on the reflection, outside the body silhouette, so
+    the leak is trivially 0 and no object verdict can be trusted: force owner review."""
+    if clip not in KNOWN_MIRROR_CLIPS:
+        return v
+    for k, x in v.items():
+        if MIRROR_CAVEAT not in x["reason"]:
+            x["reason"] += f"; {MIRROR_CAVEAT}"
+        x["label"] = "needs owner review"
+        x["mirror_clip"] = True
+    return v
+
+
+def reverdict_only(mpath):
+    """Re-apply the mirror rule to an existing metrics.json (no SAM 2, no video)."""
+    all_m = json.load(open(mpath))
+    for clip in KNOWN_MIRROR_CLIPS:
+        for side in SIDES:
+            m = all_m.get(str(clip), {}).get(side)
+            if m and "verdicts" in m:
+                apply_mirror_rule(m["verdicts"], clip)
+    json.dump(all_m, open(mpath, "w"), indent=2)
+    return all_m
+
+
+def method_verdicts(m, clip=None):
     """One line per method: label (works / fails / needs owner review) and a reason from numbers."""
+    v = _method_verdicts(m)
+    return apply_mirror_rule(v, clip)
+
+
+def _method_verdicts(m):
     v = {}
     n = m["object_contact_frames"]
     pl = m["person_like_fraction"]
@@ -592,7 +624,7 @@ def run_clip(clip, predictor, device, reuse=True):
             "o1f": method_block("o1f", loc(o1f), contact, o1f, [], None, None, o1, None),
         }
         m["leak"] = finish_leak(leak_blocks(m3, has3, m4, has4, sil, sil_valid, hands, W))
-        m["verdicts"] = method_verdicts(m)
+        m["verdicts"] = method_verdicts(m, clip)
         metrics[side] = m
         tracks[side] = {
             "o1": o1, "o1f": o1f, "o3_has_mask": has3, "o3_mask_packed": ob.pack_masks(m3),
@@ -683,8 +715,14 @@ def main():
     ap.add_argument("--clips", type=int, nargs="*", default=list(CLIPS))
     ap.add_argument("--no-reuse", action="store_true", help="rerun SAM 2 for every O3 track")
     ap.add_argument("--render-only", action="store_true", help="redraw review MP4s from the npz")
+    ap.add_argument(
+        "--reverdict-only", action="store_true", help="re-apply the mirror rule to metrics.json"
+    )
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
+    if args.reverdict_only:
+        reverdict_only(OUT / "metrics.json")
+        return
     if args.render_only:
         for clip in args.clips:
             tr, wh, fps = tracks_from_npz(OUT / f"{clip}_tracks.npz")

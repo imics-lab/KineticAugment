@@ -425,6 +425,9 @@ def summarise(tm_list, runs_res):
     s = {
         "n_tracks": len(tms),
         "n_valid_frames": int(w.sum()),
+        "r1_frames_used": (lambda u: u.pop() if len(u) == 1 else "mixed")(
+            {m["r4_frames_used"] for m in tms}
+        ),
         "r1_r2_dist_mm_median": med([m["r1_dist_mm_median"] for m in tms]),
         "r1_r2_xy_mm_median": med([m["r1_xy_mm_median"] for m in tms]),
         "r1_r2_z_mm_median": med([m["r1_z_mm_median"] for m in tms]),
@@ -486,6 +489,29 @@ def _caveat(out, key, summ, r2_label, needs_rot, needs_r2):
         v["reason"] += "; caveats: " + "; ".join(notes)
 
 
+def r3_verdict(summ):
+    """R3 is only a 2D consistency check: the PCA box is fitted to the back-projection of the
+    mask it is re-projected onto, so a high IoU is expected by construction. It never reads
+    'works' (owner item R-1 is the real test); the 2D label is kept as `label_2d`."""
+    box, cyl = summ["r3_iou_box_median"], summ["r3_iou_cyl_median"]
+    primitive = "box" if box >= cyl else "cylinder"
+    best = max(box, cyl)
+    n = summ["n_valid_frames"]
+    reason = (
+        "2D consistency check only (box fitted to the mask it is scored against); "
+        f"median reprojection IoU box {box:.2f}, cylinder {cyl:.2f}, best primitive {primitive}"
+        f" (mask-hull ceiling {summ['mask_hull_ceiling_median']:.2f}), {n} valid frames"
+    )
+    if n < MIN_TRACK:
+        reason += f"; only {n} valid frames, below the minimum of {MIN_TRACK}"
+    return {
+        "label": "needs owner review",
+        "label_2d": label(best, "r3_iou", True),
+        "primitive": primitive,
+        "reason": reason,
+    }
+
+
 def verdicts(summ, align):
     out = {}
     if summ is None:
@@ -494,9 +520,14 @@ def verdicts(summ, align):
             for k in ("R1", "R2", "R3", "R4")
         }
     d = summ["r1_r2_dist_mm_median"]
+    used = {
+        "contact": "in-grasp frames",
+        "track": "all track frames (fewer than 5 in-grasp frames)",
+        "mixed": "in-grasp frames where a track had 5 or more, else all its track frames",
+    }[summ.get("r1_frames_used", "contact")]
     out["R1"] = {
         "label": label(d, "r1_r2_dist_mm"),
-        "reason": f"median R1 to R2 centroid distance {d:.0f} mm on in-grasp frames (xy"
+        "reason": f"median R1 to R2 centroid distance {d:.0f} mm on {used} (xy"
         f" {summ['r1_r2_xy_mm_median']:.0f}, z {summ['r1_r2_z_mm_median']:.0f}; all track frames"
         f" {summ['r1_r2_dist_all_frames_mm_median']:.0f}); a fixed world point would be"
         f" {summ['static_dist_mm_median']:.0f} mm off, wrist translation only"
@@ -508,13 +539,7 @@ def verdicts(summ, align):
         + align["verdict"]["reason"]
         + (f"; cloud z extent / in-plane extent {summ['z_to_plane_extent_median']:.2f}")
     )
-    best = max(summ["r3_iou_box_median"], summ["r3_iou_cyl_median"])
-    out["R3"] = {
-        "label": label(best, "r3_iou", True),
-        "reason": f"median reprojection IoU box {summ['r3_iou_box_median']:.2f}, cylinder"
-        f" {summ['r3_iou_cyl_median']:.2f} (mask-hull ceiling"
-        f" {summ['mask_hull_ceiling_median']:.2f})",
-    }
+    out["R3"] = r3_verdict(summ)
     r4 = summ["r4_raw"]
     if r4["trans_std_mm"] is None:
         out["R4"] = {"label": "needs owner review", "reason": "no track with 5+ in-grasp frames"}
