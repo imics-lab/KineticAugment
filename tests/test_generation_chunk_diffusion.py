@@ -20,7 +20,10 @@ from kinetic_augment.generation.chunk_diffusion import (  # noqa: E402
     hysteresis_step,
     median_lengths,
     sample_chunk,
+    _q_sample,
     stack_clips,
+    v_target,
+    x0_from_v,
 )
 from kinetic_augment.generation.diffusion import Schedule  # noqa: E402
 from kinetic_augment.generation.frames import Frame  # noqa: E402
@@ -393,3 +396,144 @@ def test_sampling_ignores_dropout_and_restores_mode():
     f1 = ChunkDiffusionGenerator(b, "a", total_frames=20, seed=2).propose(hist, 6).frame
     f2 = ChunkDiffusionGenerator(b, "a", total_frames=20, seed=2).propose(hist, 6).frame
     np.testing.assert_array_equal(f1.body, f2.body)
+
+
+def test_v_roundtrip():
+    sched = Schedule(50)
+    x0 = torch.randn(3, 4, TARGET_FRAME_DIM)
+    eps = torch.randn_like(x0)
+    step = torch.tensor([0, 25, 49])
+    x_t = _q_sample(sched, x0, step, eps)
+    v = v_target(sched, x0, eps, step)
+    assert torch.allclose(x0_from_v(sched, x_t, v, step), x0, atol=1e-5)
+
+
+def test_old_bundle_defaults_and_identical_samples(tmp_path):
+    b, data = _bundle()
+    batch = _batch(b, data, torch.arange(2))
+
+    def draw(bundle):
+        g = torch.Generator().manual_seed(3)
+        return sample_chunk(bundle, batch["ctx"], batch["gloss"], batch["progress"], g)[0]
+
+    before = draw(b)
+    path = tmp_path / "m.pt"
+    b.save(path)
+    d = torch.load(path, weights_only=False)
+    del d["config"]["prediction"], d["config"]["relative"]
+    torch.save(d, path)
+    old = ChunkBundle.load(path)
+    assert old.config.prediction == "x0" and old.config.relative is False
+    torch.testing.assert_close(draw(old), before, rtol=0, atol=0)
+
+
+def _real_like_clip(n=14):
+    """Rigid body and hands that rotate and drift (bone lengths constant); left hand absent early."""
+    rng = np.random.default_rng(5)
+    base, hand = rng.normal(0, 0.2, (33, 3)), rng.normal(0, 0.03, (2, 21, 3))
+    frames = []
+    for t in range(n):
+        a = 0.08 * t
+        rot = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+        hands = hand @ rot.T + 0.01 * t
+        present = np.array([t >= 8, True])
+        hands[~present] = np.nan
+        frames.append(Frame(base @ rot.T + 0.01 * t, np.ones(33, bool), hands, present))
+    return frames
+
+
+def test_relative_encode_decode_roundtrip():
+    from kinetic_augment.generation.skeleton_tree import HAND_PARENTS
+
+    cfg = ChunkConfig(k=4, horizon=2, d_model=32, layers=1, heads=2, dropout=0.0, steps=5,
+                      relative=True)  # fmt: skip
+    clip = _real_like_clip()
+    # context frames 4..7 (left hand absent in the last), targets 8 and 9 (left hand present)
+    data = stack_clips([clip], [0], cfg.k, cfg.horizon)
+    arr = {k: torch.as_tensor(v) for k, v in data.items()}
+    w = gather_windows(arr, torch.tensor([4]), cfg.k, cfg.horizon, relative=True)
+    assert not clip[7].hand_valid[0] and clip[8].hand_valid[0]
+    b, _ = _bundle(cfg)
+    b.tgt_norm = type(b.tgt_norm)(np.zeros_like(b.tgt_norm.mean), np.ones_like(b.tgt_norm.std))
+    gen = ChunkDiffusionGenerator(b, "a", total_frames=20)
+    body_len = np.nan_to_num(bone_lengths(np.stack([clip[9].body]), BODY_PARENTS))
+    hand_len = np.stack([bone_lengths(clip[9].hands[s][None], HAND_PARENTS) for s in range(2)])
+    gen.lengths = SeedLengths(body=body_len, hands=np.nan_to_num(hand_len))
+    body, hands = gen.decode_torch(w["target"].double(), clip[:8])
+    for i, f in enumerate(clip[8:10]):
+        np.testing.assert_allclose(body[0, i].numpy(), f.body, atol=1e-5)
+        for s in range(2):
+            local = f.hands[s] - f.hands[s].mean(0)
+            np.testing.assert_allclose(hands[0, i, s].numpy(), local, atol=1e-5)
+
+
+def test_relative_commutes_with_yaw():
+    from kinetic_augment.generation.chunk_diffusion import augment_windows
+
+    clip = _real_like_clip()
+    data = stack_clips([clip], [0], CFG.k, CFG.horizon)
+    starts = torch.tensor([0, 3, 6])
+    arr = {k: torch.as_tensor(v) for k, v in data.items()}
+    w = gather_windows(arr, starts, CFG.k, CFG.horizon, relative=True)
+    g = torch.Generator().manual_seed(1)
+    c2, t2 = augment_windows(w["ctx"], w["target"], 0.7, (1.0, 1.0), g)
+    # rotate the raw per-frame arrays with the same yaws
+    g = torch.Generator().manual_seed(1)
+    yaw = (torch.rand(3, generator=g) * 2 - 1) * 0.7
+    for j in range(3):
+        c, s_ = torch.cos(yaw[j]), torch.sin(yaw[j])
+        rot = torch.tensor([[c, 0, s_], [0, 1, 0], [-s_, 0, c]])
+        rarr = dict(arr)
+        for key in ("root", "ctx_dirs", "tgt_dirs", "ref_dirs"):
+            x = arr[key]
+            rarr[key] = (x.reshape(x.shape[0], -1, 3) @ rot.T).reshape(x.shape)
+        wr = gather_windows(rarr, starts[j : j + 1], CFG.k, CFG.horizon, relative=True)
+        # masked-out dirs are zero in ctx_dirs but not necessarily elsewhere; compare masked
+        m = w["target_mask"][j : j + 1]
+        torch.testing.assert_close(t2[j : j + 1] * m, wr["target"] * m, atol=1e-5, rtol=0)
+
+
+def test_v_prediction_sampler_returns_x0_scale():
+    cfg = ChunkConfig(k=4, horizon=2, d_model=32, layers=1, heads=2, dropout=0.0, steps=5,
+                      prediction="v")  # fmt: skip
+    b, data = _bundle(cfg)
+    batch = _batch(b, data, torch.arange(3))
+    shapes = []
+
+    def energy(x0):
+        shapes.append(tuple(x0.shape))
+        return (x0**2).sum(dim=(1, 2))
+
+    g = torch.Generator().manual_seed(2)
+    x, logits = sample_chunk(
+        b, batch["ctx"], batch["gloss"], batch["progress"], g, guidance=2.0,
+        energy_fn=energy, guide_scale=0.1,
+    )  # fmt: skip
+    assert x.shape == (3, 2, TARGET_FRAME_DIM) and torch.isfinite(x).all()
+    assert shapes and set(shapes) == {(3, 2, TARGET_FRAME_DIM)}
+
+
+def test_chunk_loss_v_finite_and_differs_from_x0():
+    b, data = _bundle()
+    batch = _batch(b, data, torch.arange(4))
+    losses = {}
+    for pred in ("x0", "v"):
+        b.model.cfg.prediction = pred
+        torch.manual_seed(0)
+        mse, bce = chunk_loss(b.model, b.sched, batch, 0.0)
+        assert torch.isfinite(mse) and torch.isfinite(bce)
+        losses[pred] = mse.item()
+    assert losses["x0"] != losses["v"]
+
+
+def test_fit_normalisers_relative_differs():
+    data = stack_clips([_clip(), _clip(seed=1)], [0, 1], CFG.k, CFG.horizon)
+    _, t_abs = fit_normalisers(data, CFG.k, CFG.horizon)
+    _, t_rel = fit_normalisers(data, CFG.k, CFG.horizon, relative=True)
+    assert np.isfinite(t_rel.mean).all() and np.isfinite(t_rel.std).all()
+    assert not np.allclose(t_abs.mean, t_rel.mean)
+
+
+def test_stack_clips_mirror_keeps_ref_dirs():
+    data = stack_clips([_clip()], [0], CFG.k, CFG.horizon, mirror=True)
+    assert data["ref_dirs"].shape == data["tgt_dirs"].shape

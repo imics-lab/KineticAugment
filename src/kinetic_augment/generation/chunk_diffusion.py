@@ -12,6 +12,12 @@ them by about that much.
 
 A landmark counts as missing only when it is not finite: MediaPipe world landmarks below the
 visibility threshold (the hips, the root, in about half the frames) are still usable estimates.
+
+Two opt-in options (`ChunkConfig`, both off by default so old bundles behave exactly as before):
+`prediction` is "x0" (the network outputs the clean chunk) or "v" (it outputs
+v = sqrt(abar)*noise - sqrt(1-abar)*x0; the sampler converts to x0 before guidance and the
+posterior step). `relative` makes the target's direction part the change from the last context
+frame's directions; decoding adds them back before renormalising.
 """
 
 from __future__ import annotations
@@ -56,6 +62,8 @@ class ChunkConfig:
     heads: int = 4
     dropout: float = 0.2
     steps: int = 50
+    prediction: str = "x0"  # "x0" or "v"
+    relative: bool = False  # target directions are relative to the last context frame
 
 
 # ---------------------------------------------------------------- encoding
@@ -139,6 +147,11 @@ def frame_arrays(frames: Sequence[Frame]) -> Dict[str, np.ndarray]:
         ).astype(np.float32),
         "tgt_mask": np.concatenate([rep(enc["body_valid"]), rep(enc["hand_valid"])], 1),
         "present": present,
+        # Reference for relative targets. Hands are zero when absent: filling them in time would
+        # look at frames outside the k-frame history that decoding sees, so the two would differ.
+        "ref_dirs": np.concatenate([body_f.reshape(t, -1), hand_f.reshape(t, -1)], 1).astype(
+            np.float32
+        ),
     }
 
 
@@ -207,13 +220,30 @@ def stack_clips(
     return data
 
 
-_FRAME_KEYS = ("root", "root_valid", "ctx_dirs", "ctx_mask", "tgt_dirs", "tgt_mask", "present")
+_FRAME_KEYS = (
+    "root",
+    "root_valid",
+    "ctx_dirs",
+    "ctx_mask",
+    "tgt_dirs",
+    "tgt_mask",
+    "present",
+    "ref_dirs",
+)
 
 
 def gather_windows(
-    arr: Dict[str, torch.Tensor], start: torch.Tensor, k: int, horizon: int
+    arr: Dict[str, torch.Tensor],
+    start: torch.Tensor,
+    k: int,
+    horizon: int,
+    relative: bool = False,
 ) -> Dict[str, torch.Tensor]:
-    """Raw (unnormalised) context (B,k,Dc) and, if horizon > 0, target (B,H,D) windows."""
+    """Raw (unnormalised) context (B,k,Dc) and, if horizon > 0, target (B,H,D) windows.
+
+    With `relative` the target's direction part is its change from the last context frame's
+    directions (`ref_dirs`); masks and the context are unchanged.
+    """
     dev = arr["root"].device
     start = start.to(dev)
     n = start.shape[0]
@@ -236,7 +266,10 @@ def gather_windows(
     if horizon > 0:
         ti = start[:, None] + k + torch.arange(horizon, device=dev)
         root_ok = arr["root_valid"][ti] & arr["root_valid"][last][:, None]
-        out["target"] = torch.cat([arr["root"][ti] - root_last[:, None], arr["tgt_dirs"][ti]], -1)
+        tgt_dirs = arr["tgt_dirs"][ti]
+        if relative:
+            tgt_dirs = tgt_dirs - arr["ref_dirs"][last][:, None]
+        out["target"] = torch.cat([arr["root"][ti] - root_last[:, None], tgt_dirs], -1)
         out["target_mask"] = torch.cat(
             [root_ok[..., None].expand(-1, -1, 3), arr["tgt_mask"][ti]], -1
         )
@@ -245,7 +278,12 @@ def gather_windows(
 
 
 def fit_normalisers(
-    data: Dict[str, np.ndarray], k: int, horizon: int, max_windows: int = 4096, seed: int = 0
+    data: Dict[str, np.ndarray],
+    k: int,
+    horizon: int,
+    max_windows: int = 4096,
+    seed: int = 0,
+    relative: bool = False,
 ) -> Tuple[Normaliser, Normaliser]:
     """(context normaliser over Dc, target normaliser over (H, D)) from up to `max_windows`.
 
@@ -255,7 +293,7 @@ def fit_normalisers(
     if len(starts) > max_windows:
         starts = np.random.default_rng(seed).choice(starts, max_windows, replace=False)
     arr = {key: torch.as_tensor(data[key]) for key in _FRAME_KEYS}
-    w = gather_windows(arr, torch.as_tensor(starts), k, horizon)
+    w = gather_windows(arr, torch.as_tensor(starts), k, horizon, relative)
     ctx_norm = Normaliser.fit(
         w["ctx"].reshape(-1, CTX_FRAME_DIM).numpy(),
         w["ctx_mask"].reshape(-1, CTX_FRAME_DIM).numpy(),
@@ -376,20 +414,43 @@ def _q_sample(sched: Schedule, x0: torch.Tensor, step: torch.Tensor, noise: torc
     return sched.q_sample(x0.reshape(n, -1), step, noise.reshape(n, -1)).reshape(x0.shape)
 
 
+def _abar(sched: Schedule, step: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
+    ab = torch.as_tensor(sched.abar, dtype=like.dtype, device=like.device)[step]
+    return ab[:, None, None]
+
+
+def v_target(
+    sched: Schedule, x0: torch.Tensor, noise: torch.Tensor, step: torch.Tensor
+) -> torch.Tensor:
+    """v = sqrt(abar) * noise - sqrt(1 - abar) * x0 for (B,H,D) tensors and (B,) steps."""
+    ab = _abar(sched, step, x0)
+    return ab.sqrt() * noise - (1 - ab).sqrt() * x0
+
+
+def x0_from_v(
+    sched: Schedule, x_t: torch.Tensor, v: torch.Tensor, step: torch.Tensor
+) -> torch.Tensor:
+    """x0 = sqrt(abar) * x_t - sqrt(1 - abar) * v."""
+    ab = _abar(sched, step, x_t)
+    return ab.sqrt() * x_t - (1 - ab).sqrt() * v
+
+
 def chunk_loss(
     model: ChunkDenoiser, sched: Schedule, batch: Dict[str, torch.Tensor], p_uncond: float
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """(masked x0 MSE, presence BCE) for a normalised batch."""
+    """(masked MSE on x0 or v per `model.cfg.prediction`, presence BCE) for a normalised batch."""
     x0, m = batch["target"], batch["target_mask"].float()
     n = x0.shape[0]
     step = torch.randint(0, sched.steps, (n,), device=x0.device)
-    x_t = _q_sample(sched, x0, step, torch.randn_like(x0))
+    noise = torch.randn_like(x0)
+    x_t = _q_sample(sched, x0, step, noise)
+    target = v_target(sched, x0, noise, step) if model.cfg.prediction == "v" else x0
     gloss = batch["gloss"]
     if p_uncond > 0:
         drop = torch.rand(n, device=x0.device) < p_uncond
         gloss = torch.where(drop, torch.full_like(gloss, model.n_glosses), gloss)
     pred = model(x_t, step, batch["ctx"], gloss, batch["progress"])
-    mse = (((pred - x0) ** 2) * m).sum() / m.sum().clamp(min=1)
+    mse = (((pred - target) ** 2) * m).sum() / m.sum().clamp(min=1)
     bce = nn.functional.binary_cross_entropy_with_logits(
         model.presence_logits(batch["ctx"], batch["progress"]), batch["present"].float()
     )
@@ -524,11 +585,13 @@ def _sample_loop(
     null = torch.full_like(gloss, model.n_glosses)
     shape = (n, cfg.horizon, TARGET_FRAME_DIM)
     x = torch.randn(shape, generator=generator, device=dev)
+    v_pred = cfg.prediction == "v"
     for i in reversed(range(sched.steps)):
         step = torch.full((n,), i, dtype=torch.long, device=dev)
-        x0 = model(x, step, ctx, gloss, progress)
+        to_x0 = (lambda out: x0_from_v(sched, x, out, step)) if v_pred else (lambda out: out)
+        x0 = to_x0(model(x, step, ctx, gloss, progress))
         if guidance != 1.0:
-            x0_u = model(x, step, ctx, null, progress)
+            x0_u = to_x0(model(x, step, ctx, null, progress))
             x0 = x0_u + guidance * (x0 - x0_u)
         if energy_fn is not None and guide_scale != 0.0:
             with torch.enable_grad():
@@ -647,6 +710,15 @@ class ChunkDiffusionGenerator:
         root = root_last + x[..., :3]
         dirs = x[..., 3:].reshape(b, h, 75, 3)
         prev = torch.cat([body_prev, hand_prev.reshape(42, 3)], 0).expand(b, 75, 3)
+        if self.cfg.relative:
+            seen = np.asarray(history[-1].hand_valid, bool) & np.isfinite(
+                np.asarray(history[-1].hands, float)
+            ).all((-1, -2))
+            ref = prev.clone()
+            ref[:, 33:] = ref[:, 33:] * torch.as_tensor(
+                np.repeat(seen, 21)[:, None], dtype=dt, device=dev
+            ).reshape(1, 42, 1)
+            dirs = dirs + ref[:, None]
         fixed = []
         for i in range(h):
             d = dirs[:, i]
