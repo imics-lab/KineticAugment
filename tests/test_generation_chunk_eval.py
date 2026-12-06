@@ -210,3 +210,81 @@ def test_noise_sensitivity_v_prediction_identity_in_x0_space():
     slopes = noise_sensitivity(bundle, windows, steps=(10, 20, 40))
     for s in slopes.values():
         assert s == pytest.approx(1.0, rel=0.05)
+
+
+def _stub_bundle(model, prediction, n_dirs_cfg=None):
+    cfg = ChunkConfig(k=4, horizon=2, steps=50, prediction=prediction)
+    h, d, dc = cfg.horizon, TARGET_FRAME_DIM, 10
+    return cfg, SimpleNamespace(
+        model=model,
+        sched=Schedule(cfg.steps),
+        config=cfg,
+        ctx_norm=Normaliser(np.zeros(dc, np.float32), np.ones(dc, np.float32)),
+        tgt_norm=Normaliser(np.zeros((h, d), np.float32), np.ones((h, d), np.float32)),
+    )
+
+
+def _stub_windows(cfg, n=6):
+    h, d, dc = cfg.horizon, TARGET_FRAME_DIM, 10
+    g = torch.Generator().manual_seed(0)
+    return {
+        "ctx": torch.randn(n, cfg.k, dc, generator=g),
+        "ctx_mask": torch.ones(n, cfg.k, dc, dtype=torch.bool),
+        "target": torch.randn(n, h, d, generator=g),
+        "target_mask": torch.ones(n, h, d, dtype=torch.bool),
+    }
+
+
+class _Ignores(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.p = torch.nn.Parameter(torch.zeros(1))
+
+    def forward(self, x_t, step, ctx, gloss, progress):
+        return torch.zeros_like(x_t) + self.p
+
+
+def test_noise_response_v_model_ignoring_x_t_has_zero_net_slope_and_baseline_x0_slope():
+    from kinetic_augment.generation.chunk_eval import noise_response
+
+    cfg, bundle = _stub_bundle(_Ignores(), "v")
+    resp = noise_response(bundle, _stub_windows(cfg), steps=(0, 20, 40))
+    for s, r in resp.items():
+        assert r["net"] == pytest.approx(0.0, abs=1e-4)
+        assert r["baseline"] == pytest.approx(float(bundle.sched.abar[s]) ** 0.5)
+        assert r["x0"] == pytest.approx(r["baseline"], rel=0.05)
+    assert resp[40]["baseline"] < 0.4 < 0.7 < resp[20]["baseline"]
+
+
+def test_noise_response_x0_model_net_equals_x0_slope():
+    from kinetic_augment.generation.chunk_eval import noise_response
+
+    class Identity(_Ignores):
+        def forward(self, x_t, step, ctx, gloss, progress):
+            return x_t
+
+    cfg, bundle = _stub_bundle(Identity(), "x0")
+    for r in noise_response(bundle, _stub_windows(cfg), steps=(0, 20)).values():
+        assert r["net"] == pytest.approx(1.0, rel=0.05)
+        assert r["x0"] == pytest.approx(r["net"])
+
+
+def test_sample_calibration_collapsed_sampler_has_ratio_near_zero(monkeypatch):
+    import kinetic_augment.generation.chunk_eval as ce
+
+    cfg, bundle = _stub_bundle(_Ignores(), "x0")
+    windows = _stub_windows(cfg)
+    shape = windows["target"].shape
+    fixed = torch.randn(shape, generator=torch.Generator().manual_seed(1))
+    monkeypatch.setattr(ce, "sample_chunk", lambda *a, **k: (fixed.clone(), None))
+    collapsed = ce.sample_calibration(bundle, windows, n_samples=4)
+    assert collapsed["spread"] == pytest.approx(0.0, abs=1e-6)
+    assert collapsed["ratio"] < 1e-3 and collapsed["mean_error"] > 0
+
+    def noisy(b, ctx, gloss, progress, generator=None, **kw):
+        return torch.randn(shape, generator=generator), None  # same law as the truth
+
+    monkeypatch.setattr(ce, "sample_chunk", noisy)
+    calibrated = ce.sample_calibration(bundle, windows, n_samples=8)
+    assert 1.0 < calibrated["ratio"] < 1.6  # sqrt(2 / (1 + 1/S)) = 1.33
+    assert calibrated["energy"] < collapsed["energy"]

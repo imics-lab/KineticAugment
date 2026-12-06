@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from run_fixer_comparison import (  # noqa: E402
     ALL_CONFIGS,
@@ -150,3 +151,16 @@ def test_pool_rows_counts_after_fix_failures_by_kind():
     p = pool_rows([a, _row(10, 0, 0, 0, 1.0)])
     assert p["flagged_frames_by_kind"] == {"angle": 2, "speed": 1}
     assert p["after_fix_failures_by_kind"] == {"angle": 1, "speed": 1}
+
+
+def test_load_right_handed_mirrors_only_left_handed_signers(tmp_path):
+    from run_fixer_comparison import load_right_handed
+    from test_train_chunk_model import write_clip
+
+    path = tmp_path / "c_hands.npz"
+    write_clip(path, 0)
+    plain = load_right_handed(path, False)
+    mirrored = load_right_handed(path, True)
+    assert len(plain) == len(mirrored)
+    assert not np.allclose(plain[3].body[16], mirrored[3].body[16])
+    assert build_parser().parse_args([]).left_handed == Path("configs/left_handed_signers.yaml")

@@ -5,10 +5,16 @@ Compare chunk diffusion models on sampling quality (no SMPL-X fitting needed).
 Clip sets, loaded like scripts/train_chunk_model.py (left-handed signers mirrored back):
   val            WLASL `val` clips of signers that are not held out
   held_out_rest  clips of the held-out signers (limits file) that start and end at rest
-Per model and set: noise sensitivity of the predicted x0 at steps 0/20/40, free-run wrist path
-ratio generated/real (mean over clips and seeds), median first-frame jump over the median real
-step, seed spread (mean pairwise right-wrist distance across seeds, metres) and the pass/fail of
-each criterion in docs/superpowers/specs/2026-12-06-chunk-model-retrain-design.md.
+Per model and set: noise sensitivity at steps 0/20/40 (slope of the predicted x0, the
+network-only slope and the baseline sqrt(abar_s) that a network ignoring x_t would score: for
+v-models the x0 slope is offset by this baseline, so judge them on the network slope), free-run
+wrist path ratio generated/real (mean over clips and seeds), median first-frame jump over the
+median real step, seed spread (mean pairwise right-wrist distance across seeds, metres), chunk
+calibration (--seeds samples per window: error of the sample mean against the truth, mean
+pairwise spread, their ratio and the energy score, in normalised space), per-signer clip counts
+and the pass/fail of each criterion in
+docs/superpowers/specs/2026-12-06-chunk-model-retrain-design.md. x0 models are judged on step-0
+sensitivity (keeps the old model comparable); v-models on calibration (spread/error ratio).
 
 Usage:
     python scripts/eval_chunk_model.py --models data/generation_cache/model/chunk_model.pt \\
@@ -32,7 +38,13 @@ from train_next_frame import split_clips  # noqa: E402
 
 STEPS = (0, 20, 40)
 RIGHT_WRIST = 16
-CRITERIA = {"sensitivity": "step-0 slope >= 0.8", "path": "path ratio 0.8-1.2", "jump": "jump <= 1"}
+CRITERIA = {
+    "sensitivity": "x0 models: step-0 slope >= 0.8",
+    "samples": "v models: spread/error ratio 0.5-2",
+    "path": "path ratio 0.8-1.2",
+    "jump": "jump <= 1",
+}
+CALIBRATION_RANGE = (0.5, 2.0)
 
 
 def _mean(xs):
@@ -59,8 +71,9 @@ def evaluate_set(bundle, items, seeds):
     from kinetic_augment.generation.chunk_eval import (
         first_frame_jump,
         free_run,
-        noise_sensitivity,
+        noise_response,
         real_step,
+        sample_calibration,
         wrist_path,
     )
 
@@ -78,7 +91,9 @@ def evaluate_set(bundle, items, seeds):
     w = gather_windows(arr, starts, cfg.k, cfg.horizon, cfg.relative)
     idx = arr["starts"].eq(starts[:, None]).int().argmax(1)
     w["gloss"], w["progress"] = arr["gloss"][idx], arr["progress"][idx]
-    sens = noise_sensitivity(bundle, w, steps=STEPS)
+    resp = noise_response(bundle, w, steps=STEPS)
+    sens = {k: r["x0"] for k, r in resp.items()}
+    calib = sample_calibration(bundle, w, n_samples=max(2, seeds))
 
     ratios, spreads, jumps, steps_real = [], [], [], []
     for gloss, frames in items:
@@ -98,12 +113,21 @@ def evaluate_set(bundle, items, seeds):
     )
     out.update(
         sensitivity={str(k): v for k, v in sens.items()},
+        net_slope={str(k): r["net"] for k, r in resp.items()},
+        baseline={str(k): r["baseline"] for k, r in resp.items()},
+        calibration=calib,
         path_ratio=path_ratio,
         jump_ratio=jump_ratio,
         seed_spread=_mean(spreads),
     )
+    lo, hi = CALIBRATION_RANGE
+    first = (
+        {"samples": bool(lo <= calib["ratio"] <= hi)}
+        if cfg.prediction == "v"
+        else {"sensitivity": bool(sens[0] >= 0.8)}
+    )
     out["pass"] = {
-        "sensitivity": bool(sens[0] >= 0.8),
+        **first,
         "path": bool(0.8 <= path_ratio <= 1.2),
         "jump": jump_ratio is not None and jump_ratio <= 1.0,
     }
@@ -114,7 +138,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--models", type=Path, nargs="+", required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--max-clips", type=int, default=20, help="per clip set")
+    ap.add_argument("--max-clips", type=int, default=40, help="per clip set (37 val clips)")
     ap.add_argument("--seeds", type=int, default=4)
     ap.add_argument("--cache", type=Path, default=Path("data/generation_cache"))
     ap.add_argument("--csv", type=Path, default=Path("data/wlasl/clip_glosses.csv"))
@@ -136,6 +160,12 @@ def main(argv=None) -> None:
     roles = split_clips(args.csv, held, args.cache)
     lefties = load_left_handed_signers(args.left_handed)
 
+    def counts(rows):
+        out = {}
+        for r in rows:
+            out[r["signer_id"]] = out.get(r["signer_id"], 0) + 1
+        return dict(sorted(out.items()))
+
     def load(rows):
         return [
             (
@@ -148,14 +178,17 @@ def main(argv=None) -> None:
             for r in rows
         ]
 
-    val = load(roles["val"][: args.max_clips])
-    rest = []
+    val_rows = roles["val"][: args.max_clips]
+    val = load(val_rows)
+    rest, rest_rows = [], []
     for row in roles["test"]:  # load until enough rest-to-rest clips are found
         if len(rest) >= args.max_clips:
             break
         item = load([row])[0]
         if is_rest_to_rest(item[1]):
             rest.append(item)
+            rest_rows.append(row)
+    signers = {"val": counts(val_rows), "held_out_rest": counts(rest_rows)}
     sets = {"val": val, "held_out_rest": rest}
 
     results = {}
@@ -163,11 +196,13 @@ def main(argv=None) -> None:
         bundle = ChunkBundle.load(path)
         res = {name: evaluate_set(bundle, items, args.seeds) for name, items in sets.items()}
         res["n_clips"] = {name: len(items) for name, items in sets.items()}
+        res["signer_clips"] = signers
         results[str(path)] = res
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, indent=1))
 
     print(f"criteria: {CRITERIA}")
+    print(f"clips per signer: {signers}")
     head = f"{'model':32s} {'set':14s} {'n':>3s} {'sens0':>6s} {'sens20':>6s} {'sens40':>6s} "
     print(head + f"{'path':>6s} {'jump':>6s} {'spread':>7s}  pass")
     for path, res in results.items():
@@ -182,6 +217,15 @@ def main(argv=None) -> None:
                 f"{s['0']:6.2f} {s['20']:6.2f} {s['40']:6.2f} {r['path_ratio']:6.2f} "
                 f"{_fmt(r['jump_ratio'])} {r['seed_spread']:7.4f}  "
                 + " ".join(f"{k}={'ok' if v else 'FAIL'}" for k, v in ok.items())
+            )
+            net, base, c = r["net_slope"], r["baseline"], r["calibration"]
+            print(
+                f"{'':32s} {'':14s}     net slope {net['0']:.2f}/{net['20']:.2f}/{net['40']:.2f}"
+                f"  baseline sqrt(abar) {base['0']:.2f}/{base['20']:.2f}/{base['40']:.2f}"
+            )
+            print(
+                f"{'':32s} {'':14s}     chunks: mean-error {c['mean_error']:.3f} "
+                f"spread {c['spread']:.3f} ratio {c['ratio']:.2f} energy {c['energy']:.3f}"
             )
     print(f"wrote {args.out}")
 

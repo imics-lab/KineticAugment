@@ -67,7 +67,17 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--guide-scale", type=float, default=1.0)
     ap.add_argument("--model-dir", default="models")
+    ap.add_argument("--left-handed", type=Path, default=Path("configs/left_handed_signers.yaml"))
     return ap
+
+
+def load_right_handed(path: Path, left_handed: bool) -> List:
+    """Frames of a cached clip, mirrored back to a right dominant hand for left-handed signers."""
+    from kinetic_augment.body_model.hand_observations import load_hand_clip
+    from kinetic_augment.generation.chunk_diffusion import to_right_handed
+    from kinetic_augment.generation.frames import frames_from_hand_clip
+
+    return to_right_handed(frames_from_hand_clip(load_hand_clip(path)), left_handed)
 
 
 # ---------------------------------------------------------------- metric helpers
@@ -301,7 +311,12 @@ def main(argv=None) -> None:
     limits = load_limits(args.limits)
     signers = limits.meta["held_out_signers"]
     with open(args.csv, newline="") as fh:
-        gloss_of = {r["clip_id"]: r["gloss"] for r in csv.DictReader(fh)}
+        rows_all = list(csv.DictReader(fh))
+    gloss_of = {r["clip_id"]: r["gloss"] for r in rows_all}
+    signer_of = {r["clip_id"]: r["signer_id"] for r in rows_all}
+    from kinetic_augment.generation.chunk_diffusion import load_left_handed_signers
+
+    lefties = load_left_handed_signers(args.left_handed)
     roles = split_clips(args.csv, signers, args.cache)
     train_rows = roles["train"]
     ids = pick_clips(held_out_clip_ids(args.cache, args.csv, signers), args.max_clips, args.seed)
@@ -320,7 +335,9 @@ def main(argv=None) -> None:
         if gloss not in train_tracks:
             train_tracks[gloss] = [
                 arm_track(
-                    frames_from_hand_clip(load_hand_clip(args.cache / f"{r['clip_id']}_hands.npz"))
+                    load_right_handed(
+                        args.cache / f"{r['clip_id']}_hands.npz", r["signer_id"] in lefties
+                    )
                 )
                 for r in train_rows
                 if r["gloss"] == gloss
@@ -332,7 +349,7 @@ def main(argv=None) -> None:
         if not todo:
             continue
         clip = load_hand_clip(args.cache / f"{cid}_hands.npz")
-        real = frames_from_hand_clip(clip)
+        real = load_right_handed(args.cache / f"{cid}_hands.npz", signer_of[cid] in lefties)
         gloss = gloss_of[cid]
         if len(real) < K + 1:
             print(f"[{i}/{len(ids)}] {cid}: skipped (shorter than {K + 1} frames)", flush=True)

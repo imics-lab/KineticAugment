@@ -74,14 +74,18 @@ def test_eval_script_smoke(tmp_path):
     )
     res = json.loads(out.read_text())
     assert set(res) == set(paths)
-    for model in res.values():
+    for path, model in res.items():
+        assert model["signer_clips"] == {"val": {"2": 1}, "held_out_rest": {"3": 1}}
         assert model["n_clips"] == {"val": 1, "held_out_rest": 1}
         for key in ("val", "held_out_rest"):
             r = model[key]
             for field in ("sensitivity", "path_ratio", "jump_ratio", "seed_spread", "pass"):
                 assert field in r
             assert set(r["sensitivity"]) == {"0", "20", "40"}
-            assert set(r["pass"]) == {"sensitivity", "path", "jump"}
+            assert set(r["net_slope"]) == set(r["baseline"]) == {"0", "20", "40"}
+            assert set(r["calibration"]) == {"mean_error", "spread", "ratio", "energy"}
+            first = "samples" if path.endswith("new.pt") else "sensitivity"
+            assert set(r["pass"]) == {first, "path", "jump"}
 
 
 def test_evaluate_set_skips_clips_shorter_than_a_window_and_handles_empty(tmp_path):

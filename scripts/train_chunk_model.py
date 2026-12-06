@@ -11,6 +11,11 @@ mirror (--mirror-p, off by default: it would teach a left-handed form of every s
 bundle (denoiser at its best validation MSE, presence head at its best validation BCE) to --out
 and `chunk_train_log.json` next to it.
 
+With --relative the context noise does not shift the relative target's reference: the decoded
+frame continues from the observed (noisy) last frame, on purpose, for continuity. best_val_mse is
+not comparable across x0 and v runs (different targets); compare models with
+scripts/eval_chunk_model.py.
+
 Design: docs/superpowers/specs/2026-11-30-improved-generator-checker-corrector-design.md
 
 Usage:

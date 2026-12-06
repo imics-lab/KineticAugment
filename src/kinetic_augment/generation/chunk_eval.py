@@ -16,6 +16,7 @@ from kinetic_augment.generation.chunk_diffusion import (
     ChunkBundle,
     ChunkDiffusionGenerator,
     _q_sample,
+    sample_chunk,
     x0_from_v,
 )
 from kinetic_augment.generation.frames import Frame
@@ -43,7 +44,84 @@ def energy_score(samples: torch.Tensor, truth: torch.Tensor, mask: torch.Tensor)
     return float((to_truth - 0.5 * among).mean())
 
 
+def _normalised_windows(bundle: ChunkBundle, windows: Dict[str, torch.Tensor]):
+    """Normalised (ctx, x0, target mask, gloss, progress) from raw `gather_windows` output."""
+    dev = windows["ctx"].device
+    t = lambda a: torch.as_tensor(a, dtype=torch.float32, device=dev)  # noqa: E731
+    tm = windows["target_mask"]
+    ctx = (windows["ctx"] - t(bundle.ctx_norm.mean)) / t(bundle.ctx_norm.std)
+    ctx = ctx * windows["ctx_mask"]
+    x0 = (windows["target"] - t(bundle.tgt_norm.mean)) / t(bundle.tgt_norm.std) * tm
+    n = x0.shape[0]
+    gloss = windows.get("gloss", torch.zeros(n, dtype=torch.long, device=dev))
+    progress = windows.get("progress", torch.full((n,), 0.5, device=dev))
+    return ctx, x0, tm, gloss, progress
+
+
 @torch.no_grad()
+def noise_response(
+    bundle: ChunkBundle,
+    windows: Dict[str, torch.Tensor],
+    steps: Sequence[int] = (0, 20, 40),
+    n_dirs: int = 8,
+    eps: float = 1e-2,
+    seed: int = 0,
+) -> Dict[int, Dict[str, float]]:
+    """Per step: {"x0": slope of the predicted x0, "net": slope of the raw network output,
+    "baseline": sqrt(abar_s)}.
+
+    Slopes are ||d out|| / ||d x_t|| along data directions (normalised differences of two real
+    targets), x_t = q_sample(x0) +- eps * dir. `windows` is what `gather_windows` returns (built
+    with the bundle's `relative` flag): needs "ctx", "ctx_mask", "target", "target_mask" (raw,
+    unnormalised); optional "gloss" (B,) and "progress" (B,), default gloss 0 and progress 0.5.
+
+    For x0 bundles "net" equals "x0". For v bundles x0 = sqrt(abar) x_t - sqrt(1-abar) v, so a
+    network that ignores x_t still has an x0 slope of `baseline` (about 1 at step 0 on a cosine
+    schedule, 0.79 at 20, 0.28 at 40): judge v-models on "net", or on "x0" against "baseline".
+    """
+    model, sched, cfg = bundle.model, bundle.sched, bundle.config
+    was_training = model.training
+    model.eval()
+    try:
+        ctx, x0, tm, gloss, progress = _normalised_windows(bundle, windows)
+        dev, n = x0.device, x0.shape[0]
+        mf = tm.to(x0.dtype)
+        g = torch.Generator(device="cpu").manual_seed(seed)
+        v_pred = cfg.prediction == "v"
+
+        result: Dict[int, Dict[str, float]] = {}
+        for s in steps:
+            step = torch.full((n,), int(s), dtype=torch.long, device=dev)
+            noise = torch.randn(x0.shape, generator=g).to(dev)
+            x_t = _q_sample(sched, x0, step, noise)
+            net_slopes: List[torch.Tensor] = []
+            x0_slopes: List[torch.Tensor] = []
+            for _ in range(n_dirs):
+                perm = torch.randperm(n, generator=g).to(dev)
+                d = (x0 - x0[perm]) * mf
+                d = d / d.reshape(n, -1).norm(dim=-1).clamp(min=1e-8)[:, None, None]
+                hi = model(x_t + eps * d, step, ctx, gloss, progress)
+                lo = model(x_t - eps * d, step, ctx, gloss, progress)
+                d_net = (hi - lo) * mf
+                if v_pred:
+                    d_x0 = (x0_from_v(sched, x_t + eps * d, hi, step)
+                            - x0_from_v(sched, x_t - eps * d, lo, step)) * mf  # fmt: skip
+                else:
+                    d_x0 = d_net
+                ok = (x0 - x0[perm]).reshape(n, -1).norm(dim=-1) > 1e-8
+                net_slopes.append((d_net.reshape(n, -1).norm(dim=-1) / (2 * eps))[ok])
+                x0_slopes.append((d_x0.reshape(n, -1).norm(dim=-1) / (2 * eps))[ok])
+            ab = float(sched.abar[int(s)])
+            result[int(s)] = {
+                "x0": float(torch.cat(x0_slopes).mean()),
+                "net": float(torch.cat(net_slopes).mean()),
+                "baseline": ab**0.5,
+            }
+        return result
+    finally:
+        model.train(was_training)
+
+
 def noise_sensitivity(
     bundle: ChunkBundle,
     windows: Dict[str, torch.Tensor],
@@ -52,53 +130,50 @@ def noise_sensitivity(
     eps: float = 1e-2,
     seed: int = 0,
 ) -> Dict[int, float]:
-    """Slope ||d x0_pred|| / ||d x_t|| of the predicted x0 along data directions, per step.
+    """Slope ||d x0_pred|| / ||d x_t|| of the predicted x0 per step (see `noise_response`).
 
-    `windows` is what `gather_windows` returns (built with the bundle's `relative` flag): needs
-    "ctx", "ctx_mask", "target", "target_mask" (raw, unnormalised); optional "gloss" (B,) and
-    "progress" (B,), default gloss 0 and progress 0.5. Directions are normalised differences of
-    two real targets. x_t = q_sample(x0) +- eps * dir; v-prediction outputs go through x0_from_v.
-    A slope near 1 means the network passes x_t through (it ignores the context); near 0 it
-    ignores the noisy input.
+    A slope near 1 means the network passes x_t through; near 0 it ignores the noisy input. For
+    v-models this is offset by sqrt(abar_s); use `noise_response` for the network-only slope.
     """
-    model, sched, cfg = bundle.model, bundle.sched, bundle.config
-    was_training = model.training
-    model.eval()
-    try:
-        dev = windows["ctx"].device
-        t = lambda a: torch.as_tensor(a, dtype=torch.float32, device=dev)  # noqa: E731
-        tm = windows["target_mask"]
-        ctx = (windows["ctx"] - t(bundle.ctx_norm.mean)) / t(bundle.ctx_norm.std)
-        ctx = ctx * windows["ctx_mask"]
-        x0 = (windows["target"] - t(bundle.tgt_norm.mean)) / t(bundle.tgt_norm.std) * tm
-        n = x0.shape[0]
-        gloss = windows.get("gloss", torch.zeros(n, dtype=torch.long, device=dev))
-        progress = windows.get("progress", torch.full((n,), 0.5, device=dev))
-        mf = tm.to(x0.dtype)
-        g = torch.Generator(device="cpu").manual_seed(seed)
+    resp = noise_response(bundle, windows, steps, n_dirs, eps, seed)
+    return {s: r["x0"] for s, r in resp.items()}
 
-        def predict(x_t, step):
-            out = model(x_t, step, ctx, gloss, progress)
-            return x0_from_v(sched, x_t, out, step) if cfg.prediction == "v" else out
 
-        result: Dict[int, float] = {}
-        for s in steps:
-            step = torch.full((n,), int(s), dtype=torch.long, device=dev)
-            noise = torch.randn(x0.shape, generator=g).to(dev)
-            x_t = _q_sample(sched, x0, step, noise)
-            slopes: List[torch.Tensor] = []
-            for _ in range(n_dirs):
-                perm = torch.randperm(n, generator=g).to(dev)
-                d = (x0 - x0[perm]) * mf
-                d = d / d.reshape(n, -1).norm(dim=-1).clamp(min=1e-8)[:, None, None]
-                d_x0 = (predict(x_t + eps * d, step) - predict(x_t - eps * d, step)) * mf
-                ok = (x0 - x0[perm]).reshape(n, -1).norm(dim=-1) > 1e-8
-                ratio = d_x0.reshape(n, -1).norm(dim=-1) / (2 * eps)
-                slopes.append(ratio[ok])
-            result[int(s)] = float(torch.cat(slopes).mean())
-        return result
-    finally:
-        model.train(was_training)
+@torch.no_grad()
+def sample_calibration(
+    bundle: ChunkBundle,
+    windows: Dict[str, torch.Tensor],
+    n_samples: int = 4,
+    seed: int = 0,
+) -> Dict[str, float]:
+    """Seed spread against sample-mean error over the windows' target chunks (normalised space).
+
+    Draws `n_samples` (at least 2) chunks per window with `sample_chunk` and returns
+    {"mean_error": mean ||mean_s X_s - y||, "spread": mean pairwise ||X_i - X_j||, "ratio":
+    spread / mean_error, "energy": energy score}, masked to the present target entries. For a
+    calibrated sampler the ratio is about 1; a sampler whose seeds collapse to one chunk has a
+    spread, hence ratio, near 0 (jitter-free but overconfident); a diffuse one has a high ratio
+    and a worse energy score.
+    """
+    n_samples = max(2, int(n_samples))
+    ctx, x0, tm, gloss, progress = _normalised_windows(bundle, windows)
+    m = tm.to(x0.dtype)
+    draws = []
+    for i in range(n_samples):
+        gen = torch.Generator(device=ctx.device).manual_seed(seed + i)
+        draws.append(sample_chunk(bundle, ctx, gloss, progress, generator=gen)[0])
+    samples = torch.stack(draws)  # (S,B,H,D)
+    n = x0.shape[0]
+    mean_err = ((samples.mean(0) - x0) * m).reshape(n, -1).norm(dim=-1).mean()
+    flat = (samples * m[None]).reshape(n_samples, n, -1).permute(1, 0, 2)
+    pair = torch.cdist(flat, flat, compute_mode="donot_use_mm_for_euclid_dist")
+    spread = (pair.sum((1, 2)) / (n_samples * (n_samples - 1))).mean()
+    return {
+        "mean_error": float(mean_err),
+        "spread": float(spread),
+        "ratio": float(spread / mean_err.clamp(min=1e-12)),
+        "energy": energy_score(samples, x0, tm),
+    }
 
 
 def _wrist_steps(frames: Sequence[Frame], start: int, bridge: bool) -> np.ndarray:
