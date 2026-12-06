@@ -106,7 +106,7 @@ def _wrist_steps(frames: Sequence[Frame], start: int, bridge: bool) -> np.ndarra
 
     A wrist's step into frame t is measured from its previous frame. With `bridge`, a wrist that
     was non-finite in between is measured from its last finite frame (the motion across the gap
-    is kept, booked on the frame where it reappears); without it, such steps are unknown.
+    is kept, spread evenly over the gap); without it, such steps are unknown.
     """
     w = np.stack([np.asarray(f.body)[list(WRISTS)] for f in frames])  # (T,2,3)
     steps = np.full((len(frames), 2), np.nan)
