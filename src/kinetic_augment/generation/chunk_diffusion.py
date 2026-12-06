@@ -153,6 +153,20 @@ def mirror_frame(frame: Frame) -> Frame:
     )
 
 
+def load_left_handed_signers(path) -> frozenset:
+    """Signer ids listed under `left_handed_signers` in a YAML file (see configs/)."""
+    import yaml
+    from pathlib import Path
+
+    data = yaml.safe_load(Path(path).read_text()) or {}
+    return frozenset(str(s) for s in data.get("left_handed_signers") or [])
+
+
+def to_right_handed(frames: Sequence[Frame], left_handed: bool) -> List[Frame]:
+    """The clip with a right dominant hand: mirrored when the signer is left-handed."""
+    return [mirror_frame(f) for f in frames] if left_handed else list(frames)
+
+
 def stack_clips(
     clips: Sequence[Sequence[Frame]],
     glosses: Sequence[int],

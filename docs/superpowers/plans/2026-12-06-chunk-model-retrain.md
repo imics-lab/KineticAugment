@@ -16,6 +16,7 @@
 - No new dependencies; no imports from `legacy/`.
 - Old bundles (`data/generation_cache/model/chunk_model.pt`) must load and sample exactly as before (defaults `prediction="x0"`, `relative=False`).
 - New weights go to `data/generation_cache/model/chunk_model_v2.pt`; never overwrite `chunk_model.pt`.
+- Training data is right-handed only (2026-12-06): clips of the signers in `configs/left_handed_signers.yaml` are mirrored back on load and random mirroring is off (`--mirror-p 0`). Evaluation scripts load clips the same way (`to_right_handed`).
 - The `ChunkDiffusionGenerator` interface (`propose`, `propose_guided`, `decode_torch`) is unchanged.
 - Pass criteria (spec): noise sensitivity ≥ 0.8 at step 0 along data directions; free-run wrist path 0.8-1.2x real; median first-frame jump ≤ real per-frame step.
 - Ask the user before any training run or SMPL-X fitting (laptop overheats); tests must not train for more than a few steps.

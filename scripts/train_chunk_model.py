@@ -4,10 +4,12 @@ Train the skeleton-constrained chunk diffusion model (Phase 2b generator).
 
 Same split as scripts/train_next_frame.py: WLASL `train` minus every clip of the held-out signers
 in the limits file; WLASL `val` clips of signers not held out for early stopping on validation
-MSE. Augmentation: yaw about the vertical axis, scale on the root terms, left/right mirror, and
-smooth random-walk corruption of the (normalised) context. Writes the bundle (denoiser at its
-best validation MSE, presence head at its best validation BCE) to --out and
-`chunk_train_log.json` next to it.
+MSE. Clips of the left-handed signers in --left-handed are mirrored back to right-handed on load,
+so every clip has a right dominant hand. Augmentation: yaw about the vertical axis, scale on the
+root terms, smooth random-walk corruption of the (normalised) context, and optionally a left/right
+mirror (--mirror-p, off by default: it would teach a left-handed form of every sign). Writes the
+bundle (denoiser at its best validation MSE, presence head at its best validation BCE) to --out
+and `chunk_train_log.json` next to it.
 
 Design: docs/superpowers/specs/2026-11-30-improved-generator-checker-corrector-design.md
 
@@ -54,7 +56,13 @@ def main(argv=None) -> None:
     ap.add_argument("--ctx-noise", type=float, default=0.3, help="max sigma, normalised units")
     ap.add_argument("--max-yaw", type=float, default=15.0, help="degrees, augmentation")
     ap.add_argument("--scale", type=float, nargs=2, default=(0.9, 1.1), help="root scale range")
-    ap.add_argument("--mirror-p", type=float, default=0.5)
+    ap.add_argument("--mirror-p", type=float, default=0.0, help="random mirror probability")
+    ap.add_argument(
+        "--left-handed",
+        type=Path,
+        default=Path("configs/left_handed_signers.yaml"),
+        help="signers whose clips are mirrored back to right-handed on load",
+    )
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--patience", type=int, default=6, help="evaluations without improvement")
     ap.add_argument("--seed", type=int, default=0)
@@ -74,8 +82,10 @@ def main(argv=None) -> None:
         context_noise,
         fit_normalisers,
         gather_windows,
+        load_left_handed_signers,
         median_lengths,
         stack_clips,
+        to_right_handed,
     )
     from kinetic_augment.generation.diffusion import Schedule
     from kinetic_augment.generation.frames import frames_from_hand_clip
@@ -99,20 +109,28 @@ def main(argv=None) -> None:
         glosses = sorted({r["gloss"] for r in csv.DictReader(fh)})
     gidx = {g: i for i, g in enumerate(glosses)}
 
+    lefties = load_left_handed_signers(args.left_handed)
+
     def load(rows):
         return [
-            frames_from_hand_clip(load_hand_clip(args.cache / f"{r['clip_id']}_hands.npz"))
+            to_right_handed(
+                frames_from_hand_clip(load_hand_clip(args.cache / f"{r['clip_id']}_hands.npz")),
+                r["signer_id"] in lefties,
+            )
             for r in rows
         ]
 
     train_clips, val_clips = load(roles["train"]), load(roles["val"])
+    mirror = args.mirror_p > 0
     tr = stack_clips(
-        train_clips, [gidx[r["gloss"]] for r in roles["train"]], cfg.k, cfg.horizon, mirror=True
+        train_clips, [gidx[r["gloss"]] for r in roles["train"]], cfg.k, cfg.horizon, mirror=mirror
     )
     va = stack_clips(val_clips, [gidx[r["gloss"]] for r in roles["val"]], cfg.k, cfg.horizon)
     n_frames = int(tr["n_frames"])
-    # normalisers see original and mirrored windows alike (mirroring is drawn with p = 0.5)
-    fit_view = dict(tr, starts=np.concatenate([tr["starts"], tr["starts"] + n_frames]))
+    # with mirroring on, normalisers see original and mirrored windows alike
+    fit_view = tr
+    if mirror:
+        fit_view = dict(tr, starts=np.concatenate([tr["starts"], tr["starts"] + n_frames]))
     ctx_norm, tgt_norm = fit_normalisers(fit_view, cfg.k, cfg.horizon, seed=args.seed)
     fb_body, fb_hand = median_lengths(train_clips)
 
@@ -124,7 +142,7 @@ def main(argv=None) -> None:
     tm, ts = (torch.as_tensor(a, device=device) for a in (tgt_norm.mean, tgt_norm.std))
     n_train, n_val = len(tr["starts"]), len(va["starts"])
     print(
-        f"train {len(roles['train'])} clips / {n_train} windows (+ mirrored), "
+        f"train {len(roles['train'])} clips / {n_train} windows{' (+ mirrored)' if mirror else ''}, "
         f"val {len(roles['val'])} clips / {n_val} windows, device {device}"
     )
 
@@ -200,7 +218,7 @@ def main(argv=None) -> None:
     for step in range(1, args.steps + 1):
         last_step = step
         rows = torch.randint(0, n_train, (args.batch,), generator=gen).to(device)
-        flip = (torch.rand(args.batch, generator=gen) < args.mirror_p).long()
+        flip = (torch.rand(args.batch, generator=gen) < args.mirror_p).long() if mirror else None
         batch = batch_of(T, rows, flip, augment=True, gen=gen)
         mse, bce = chunk_loss(model, sched, batch, args.p_uncond)
         loss = mse + bce

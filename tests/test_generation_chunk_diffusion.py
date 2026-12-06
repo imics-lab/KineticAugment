@@ -297,6 +297,37 @@ def test_mirror_frame_is_an_involution_and_swaps_sides():
     np.testing.assert_allclose(back.hands, f.hands)
 
 
+def test_to_right_handed_mirrors_only_left_handed_clips():
+    from kinetic_augment.generation.chunk_diffusion import mirror_frame, to_right_handed
+
+    clip = _clip(n=3, absent_left={0})
+    kept = to_right_handed(clip, left_handed=False)
+    assert all(a is b for a, b in zip(kept, clip))
+    flipped = to_right_handed(clip, left_handed=True)
+    for a, b in zip(flipped, clip):
+        np.testing.assert_allclose(a.body, mirror_frame(b).body)
+        np.testing.assert_array_equal(a.hand_valid, mirror_frame(b).hand_valid)
+
+
+def test_load_left_handed_signers_reads_ids_as_strings(tmp_path):
+    from kinetic_augment.generation.chunk_diffusion import load_left_handed_signers
+
+    p = tmp_path / "lh.yaml"
+    p.write_text("left_handed_signers: [31, '116']\n")
+    assert load_left_handed_signers(p) == {"31", "116"}
+    (tmp_path / "empty.yaml").write_text("")
+    assert load_left_handed_signers(tmp_path / "empty.yaml") == frozenset()
+
+
+def test_repo_left_handed_config_lists_signers_31_and_116():
+    from pathlib import Path
+
+    from kinetic_augment.generation.chunk_diffusion import load_left_handed_signers
+
+    root = Path(__file__).resolve().parents[1]
+    assert load_left_handed_signers(root / "configs/left_handed_signers.yaml") == {"31", "116"}
+
+
 def test_augment_windows_keeps_unit_dirs_and_flags():
     from kinetic_augment.generation.chunk_diffusion import augment_windows
 
