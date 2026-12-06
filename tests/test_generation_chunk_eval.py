@@ -69,7 +69,7 @@ def test_wrist_path_and_real_step_on_synthetic_line():
 def test_wrist_metrics_ignore_non_finite():
     frames = _frames(30, wrist_x=lambda t: 0.01 * t)
     frames[20].body[15:17] = np.nan
-    assert np.isfinite(wrist_path(frames, k=16))
+    assert wrist_path(frames, k=16) == pytest.approx(0.01 * (30 - 16), abs=1e-9)
     assert real_step(frames, k=16) == pytest.approx(0.01, abs=1e-9)
 
 
@@ -153,3 +153,60 @@ def test_free_run_and_first_frame_jump_with_tiny_model():
     assert np.isfinite(out[-1].body).all()
     jump = first_frame_jump(b, "a", frames, k=CFG.k, seeds=(0, 1))
     assert np.isfinite(jump) and jump >= 0
+
+
+def test_wrist_path_bridges_gaps_and_one_wrist_gap():
+    frames = _frames(30, wrist_x=lambda t: 0.01 * t)
+    for t in (20, 21, 22):
+        frames[t].body[15:17] = np.nan
+    assert wrist_path(frames, k=16) == pytest.approx(0.14, abs=1e-9)
+    frames = _frames(30, wrist_x=lambda t: 0.01 * t)
+    frames[25].body[15] = np.nan  # the right wrist still moves
+    assert wrist_path(frames, k=16) == pytest.approx(0.14, abs=1e-9)
+
+
+def test_energy_score_zero_spread_for_identical_samples_large_s():
+    g = torch.Generator().manual_seed(2)
+    truth = torch.randn(4, 4, 80, generator=g)
+    mask = torch.ones_like(truth, dtype=torch.bool)
+    one = torch.randn(1, 4, 4, 80, generator=g) * 5 + 3
+    samples = one.expand(40, -1, -1, -1).contiguous()
+    expected = float((one[0] - truth).reshape(4, -1).norm(dim=-1).mean())
+    assert energy_score(samples, truth, mask) == pytest.approx(expected, rel=1e-6)
+
+
+def test_noise_sensitivity_v_prediction_identity_in_x0_space():
+    from kinetic_augment.generation.chunk_diffusion import x0_from_v  # noqa: F401
+
+    class VIdentity(torch.nn.Module):
+        """Outputs v such that x0_from_v(x_t, v) == x_t."""
+
+        def __init__(self, sched):
+            super().__init__()
+            self.p = torch.nn.Parameter(torch.zeros(1))
+            self.abar = torch.as_tensor(sched.abar, dtype=torch.float32)
+
+        def forward(self, x_t, step, ctx, gloss, progress):
+            ab = self.abar[step][:, None, None]
+            return (ab.sqrt() - 1) * x_t / (1 - ab).sqrt().clamp(min=1e-6)
+
+    cfg = ChunkConfig(k=4, horizon=2, steps=50, prediction="v")
+    n, h, d, dc = 6, cfg.horizon, TARGET_FRAME_DIM, 10
+    sched = Schedule(cfg.steps)
+    bundle = SimpleNamespace(
+        model=VIdentity(sched),
+        sched=sched,
+        config=cfg,
+        ctx_norm=Normaliser(np.zeros(dc, np.float32), np.ones(dc, np.float32)),
+        tgt_norm=Normaliser(np.zeros((h, d), np.float32), np.ones((h, d), np.float32)),
+    )
+    g = torch.Generator().manual_seed(0)
+    windows = {
+        "ctx": torch.randn(n, cfg.k, dc, generator=g),
+        "ctx_mask": torch.ones(n, cfg.k, dc, dtype=torch.bool),
+        "target": torch.randn(n, h, d, generator=g),
+        "target_mask": torch.ones(n, h, d, dtype=torch.bool),
+    }
+    slopes = noise_sensitivity(bundle, windows, steps=(10, 20, 40))
+    for s in slopes.values():
+        assert s == pytest.approx(1.0, rel=0.05)

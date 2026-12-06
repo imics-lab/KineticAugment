@@ -36,7 +36,9 @@ def energy_score(samples: torch.Tensor, truth: torch.Tensor, mask: torch.Tensor)
     b = truth.shape[0]
     to_truth = ((samples - truth[None]) * m[None]).reshape(s, b, -1).norm(dim=-1).mean(0)
     flat = (samples * m[None]).reshape(s, b, -1)
-    pair = torch.cdist(flat.permute(1, 0, 2), flat.permute(1, 0, 2))  # (B,S,S), zero diagonal
+    pair = torch.cdist(
+        flat.permute(1, 0, 2), flat.permute(1, 0, 2), compute_mode="donot_use_mm_for_euclid_dist"
+    )  # (B,S,S), exact zero diagonal
     among = pair.sum((1, 2)) / (s * (s - 1))
     return float((to_truth - 0.5 * among).mean())
 
@@ -99,24 +101,45 @@ def noise_sensitivity(
         model.train(was_training)
 
 
-def _wrist_steps(frames: Sequence[Frame], start: int) -> np.ndarray:
-    """Per-frame max wrist displacement from frame t-1 to t, for t >= start; NaN if unknown."""
+def _wrist_steps(frames: Sequence[Frame], start: int, bridge: bool) -> np.ndarray:
+    """Per-frame max wrist displacement into frame t, for t >= start; NaN if unknown.
+
+    A wrist's step into frame t is measured from its previous frame. With `bridge`, a wrist that
+    was non-finite in between is measured from its last finite frame (the motion across the gap
+    is kept, booked on the frame where it reappears); without it, such steps are unknown.
+    """
     w = np.stack([np.asarray(f.body)[list(WRISTS)] for f in frames])  # (T,2,3)
-    d = np.linalg.norm(w[1:] - w[:-1], axis=-1)  # (T-1,2); entry i is the step into frame i+1
-    d = d[max(start, 1) - 1 :]
-    finite = np.isfinite(d)
-    return np.where(finite.any(-1), np.where(finite, d, -1.0).max(-1), np.nan)
+    steps = np.full((len(frames), 2), np.nan)
+    first = max(start, 1)
+    last, last_t = w[first - 1].copy(), np.full(2, first - 1)  # last finite position and frame
+    for t in range(first, len(frames)):
+        for i in range(2):
+            if not np.isfinite(w[t, i]).all():
+                if not bridge:
+                    last[i] = np.nan
+                continue
+            if np.isfinite(last[i]).all():
+                gap = t - last_t[i]
+                steps[t - gap + 1 : t + 1, i] = np.linalg.norm(w[t, i] - last[i]) / gap
+            last[i], last_t[i] = w[t, i], t
+    steps = steps[max(start, 1) :]
+    finite = np.isfinite(steps)
+    return np.where(finite.any(-1), np.where(finite, steps, -1.0).max(-1), np.nan)
 
 
 def wrist_path(frames: Sequence[Frame], k: int = 16) -> float:
-    """Summed per-frame wrist step (max of the two wrists) from frame k-1 on; non-finite ignored."""
-    steps = _wrist_steps(frames, k)
+    """Summed per-frame wrist step (max of the two wrists) from frame k-1 on.
+
+    Gaps of non-finite wrists are bridged: the distance between a wrist's consecutive finite
+    frames counts, so dropped frames do not shorten the path.
+    """
+    steps = _wrist_steps(frames, k, bridge=True)
     return float(np.nansum(steps)) if len(steps) else 0.0
 
 
 def real_step(frames: Sequence[Frame], k: int = 16) -> float:
-    """Median per-frame max wrist step of real frames from k on."""
-    steps = _wrist_steps(frames, k)
+    """Median per-frame max wrist step of real frames from k on (steps across gaps are skipped)."""
+    steps = _wrist_steps(frames, k, bridge=False)
     steps = steps[np.isfinite(steps)]
     return float(np.median(steps)) if len(steps) else float("nan")
 
