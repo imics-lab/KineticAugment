@@ -19,6 +19,7 @@ import argparse
 import itertools
 import json
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +38,10 @@ CRITERIA = {"sensitivity": "step-0 slope >= 0.8", "path": "path ratio 0.8-1.2", 
 def _mean(xs):
     xs = [x for x in xs if np.isfinite(x)]
     return float(np.mean(xs)) if xs else float("nan")
+
+
+def _fmt(x):
+    return f"{x:6.2f}" if x is not None else f"{'n/a':>6s}"
 
 
 def _seed_spread(runs):
@@ -61,7 +66,7 @@ def evaluate_set(bundle, items, seeds):
 
     cfg = bundle.config
     gidx = {g: i for i, g in enumerate(bundle.glosses)}
-    items = [(g, f) for g, f in items if g in gidx and len(f) > cfg.k]
+    items = [(g, f) for g, f in items if g in gidx and len(f) >= cfg.k + cfg.horizon]
     out = {"n_clips": len(items)}
     if not items:
         return out
@@ -85,7 +90,12 @@ def evaluate_set(bundle, items, seeds):
         jumps.append(first_frame_jump(bundle, gloss, frames, cfg.k, tuple(range(seeds))))
         steps_real.append(real_step(frames, cfg.k))
     path_ratio = _mean(ratios)
-    jump_ratio = float(np.nanmedian(jumps) / np.nanmedian(steps_real))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN medians
+        jump, step = np.nanmedian(jumps), np.nanmedian(steps_real)
+    jump_ratio = (
+        float(jump / step) if np.isfinite(jump) and np.isfinite(step) and step > 0 else None
+    )
     out.update(
         sensitivity={str(k): v for k, v in sens.items()},
         path_ratio=path_ratio,
@@ -95,7 +105,7 @@ def evaluate_set(bundle, items, seeds):
     out["pass"] = {
         "sensitivity": bool(sens[0] >= 0.8),
         "path": bool(0.8 <= path_ratio <= 1.2),
-        "jump": bool(jump_ratio <= 1.0),
+        "jump": jump_ratio is not None and jump_ratio <= 1.0,
     }
     return out
 
@@ -138,8 +148,14 @@ def main(argv=None) -> None:
             for r in rows
         ]
 
-    val = load(roles["val"])[: args.max_clips]
-    rest = [it for it in load(roles["test"]) if is_rest_to_rest(it[1])][: args.max_clips]
+    val = load(roles["val"][: args.max_clips])
+    rest = []
+    for row in roles["test"]:  # load until enough rest-to-rest clips are found
+        if len(rest) >= args.max_clips:
+            break
+        item = load([row])[0]
+        if is_rest_to_rest(item[1]):
+            rest.append(item)
     sets = {"val": val, "held_out_rest": rest}
 
     results = {}
@@ -164,7 +180,7 @@ def main(argv=None) -> None:
             print(
                 f"{Path(path).name[:32]:32s} {name:14s} {r['n_clips']:3d} "
                 f"{s['0']:6.2f} {s['20']:6.2f} {s['40']:6.2f} {r['path_ratio']:6.2f} "
-                f"{r['jump_ratio']:6.2f} {r['seed_spread']:7.4f}  "
+                f"{_fmt(r['jump_ratio'])} {r['seed_spread']:7.4f}  "
                 + " ".join(f"{k}={'ok' if v else 'FAIL'}" for k, v in ok.items())
             )
     print(f"wrote {args.out}")

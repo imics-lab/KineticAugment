@@ -82,3 +82,20 @@ def test_eval_script_smoke(tmp_path):
                 assert field in r
             assert set(r["sensitivity"]) == {"0", "20", "40"}
             assert set(r["pass"]) == {"sensitivity", "path", "jump"}
+
+
+def test_evaluate_set_skips_clips_shorter_than_a_window_and_handles_empty(tmp_path):
+    import eval_chunk_model
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    write_clip(cache / "c1_hands.npz", 0)
+    write_clip(cache / "c2_hands.npz", 1)
+    cfg = ChunkConfig(k=4, horizon=2, d_model=16, layers=1, heads=2, steps=50)
+    bundle = tiny_bundle(cache, cfg, False)
+    short = frames_from_hand_clip(load_hand_clip(cache / "c1_hands.npz"))[:5]  # k < len < k + H
+    res = eval_chunk_model.evaluate_set(bundle, [("a", short)], seeds=2)
+    assert res == {"n_clips": 0}
+    full = frames_from_hand_clip(load_hand_clip(cache / "c2_hands.npz"))
+    res = eval_chunk_model.evaluate_set(bundle, [("a", short), ("b", full)], seeds=2)
+    assert res["n_clips"] == 1 and "sensitivity" in res
