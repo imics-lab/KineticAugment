@@ -63,6 +63,20 @@ def main(argv=None) -> None:
         default=Path("configs/left_handed_signers.yaml"),
         help="signers whose clips are mirrored back to right-handed on load",
     )
+    ap.add_argument(
+        "--prediction", choices=("x0", "v"), default="x0", help="what the denoiser predicts"
+    )
+    ap.add_argument(
+        "--relative", action="store_true", help="target directions relative to the last context"
+    )
+    ap.add_argument(
+        "--stop-on",
+        choices=("mse", "energy"),
+        default="mse",
+        help="criterion for the denoiser snapshot: validation MSE or sampling energy score",
+    )
+    ap.add_argument("--energy-windows", type=int, default=256, help="validation windows scored")
+    ap.add_argument("--energy-samples", type=int, default=4, help="samples per window")
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--patience", type=int, default=6, help="evaluations without improvement")
     ap.add_argument("--seed", type=int, default=0)
@@ -84,9 +98,11 @@ def main(argv=None) -> None:
         gather_windows,
         load_left_handed_signers,
         median_lengths,
+        sample_chunk,
         stack_clips,
         to_right_handed,
     )
+    from kinetic_augment.generation.chunk_eval import energy_score
     from kinetic_augment.generation.diffusion import Schedule
     from kinetic_augment.generation.frames import frames_from_hand_clip
 
@@ -101,6 +117,8 @@ def main(argv=None) -> None:
         heads=args.heads,
         dropout=args.dropout,
         steps=args.diffusion_steps,
+        prediction=args.prediction,
+        relative=args.relative,
     )
 
     held = load_limits(args.limits).meta.get("held_out_signers") or []
@@ -131,7 +149,9 @@ def main(argv=None) -> None:
     fit_view = tr
     if mirror:
         fit_view = dict(tr, starts=np.concatenate([tr["starts"], tr["starts"] + n_frames]))
-    ctx_norm, tgt_norm = fit_normalisers(fit_view, cfg.k, cfg.horizon, seed=args.seed)
+    ctx_norm, tgt_norm = fit_normalisers(
+        fit_view, cfg.k, cfg.horizon, seed=args.seed, relative=cfg.relative
+    )
     fb_body, fb_hand = median_lengths(train_clips)
 
     def to_dev(d):
@@ -150,7 +170,7 @@ def main(argv=None) -> None:
         start = D["starts"][rows]
         if flip is not None:
             start = start + flip.to(device) * n_frames
-        w = gather_windows(D, start, cfg.k, cfg.horizon)
+        w = gather_windows(D, start, cfg.k, cfg.horizon, cfg.relative)
         ctx, tgt = w["ctx"], w["target"]
         if augment:
             ctx, tgt = augment_windows(ctx, tgt, np.radians(args.max_yaw), tuple(args.scale), gen)
@@ -187,10 +207,29 @@ def main(argv=None) -> None:
         model.train()
         return tot_m / (reps * n), tot_b / (reps * n)
 
+    use_energy = args.stop_on == "energy"
+    e_rows = None
+    if use_energy:  # fixed seeded subset of validation windows: scores compare across evaluations
+        pick = np.random.default_rng(0).choice(n_val, min(args.energy_windows, n_val), False)
+        e_rows = torch.as_tensor(np.sort(pick), device=device)
+
+    @torch.no_grad()
+    def energy_eval():
+        b = batch_of(V, e_rows)
+        gen_e = torch.Generator(device=device).manual_seed(0)
+        samples = torch.stack(
+            [
+                sample_chunk(bundle, b["ctx"], b["gloss"], b["progress"], gen_e)[0]
+                for _ in range(args.energy_samples)
+            ]
+        )  # sample_chunk runs the model in eval mode and restores the training mode
+        return energy_score(samples, b["target"], b["target_mask"])
+
     args.out.parent.mkdir(parents=True, exist_ok=True)
     log_path = args.out.parent / "chunk_train_log.json"
     bundle = ChunkBundle(model, sched, ctx_norm, tgt_norm, glosses, cfg, fb_hand, fb_body)
-    curve, best, best_step = [], float("inf"), -1
+    curve, best, best_step = [], float("inf"), -1  # best: criterion value at the snapshot
+    best_mse_at_snap = float("inf")
     best_bce, best_bce_step = float("inf"), -1
     snap = {"den": None, "pres": None}
     stale = 0
@@ -206,7 +245,16 @@ def main(argv=None) -> None:
         model.load_state_dict({**snap["den"], **snap["pres"]})
         bundle.save(
             args.out,
-            extra={"denoiser_step": best_step, "presence_step": best_bce_step, "val": row},
+            extra={
+                "denoiser_step": best_step,
+                "presence_step": best_bce_step,
+                "val": row,
+                "prediction": args.prediction,
+                "relative": args.relative,
+                "stop_on": args.stop_on,
+                "energy_windows": args.energy_windows,
+                "energy_samples": args.energy_samples,
+            },
         )
         model.load_state_dict({n: v.clone() for n, v in live.items()})
 
@@ -239,11 +287,15 @@ def main(argv=None) -> None:
                 "val_bce": vb,
                 "seconds": time.time() - t0,
             }
+            if use_energy:
+                row["energy"] = energy_eval()
             curve.append(row)
             run_m = run_b = 0.0
             mark = ""
-            if vm < best:
-                best, best_step, snap["den"], mark = vm, step, take(False), "  *mse"
+            crit = row["energy"] if use_energy else vm
+            if crit < best:
+                best, best_step, best_mse_at_snap = crit, step, vm
+                snap["den"], mark = take(False), "  *energy" if use_energy else "  *mse"
             if vb < best_bce:
                 best_bce, best_bce_step, snap["pres"] = vb, step, take(True)
                 mark += "  *bce"
@@ -254,7 +306,10 @@ def main(argv=None) -> None:
                 stale += 1
             print(
                 f"step {step:6d}  train {row['train_mse']:.4f}/{row['train_bce']:.4f}  "
-                f"val {vm:.4f}/{vb:.4f}  {row['seconds']:.0f}s" + mark,
+                f"val {vm:.4f}/{vb:.4f}  "
+                + (f"energy {row['energy']:.4f}  " if use_energy else "")
+                + f"{row['seconds']:.0f}s"
+                + mark,
                 flush=True,
             )
             if stale >= args.patience:
@@ -272,7 +327,8 @@ def main(argv=None) -> None:
         "windows": {"train": n_train, "val": n_val},
         "glosses": glosses,
         "best_step": best_step,
-        "best_val_mse": best,
+        "best_val_mse": best_mse_at_snap,
+        "best_val_energy": best if use_energy else None,
         "best_bce_step": best_bce_step,
         "best_val_bce": best_bce,
         "steps_run": last_step,
@@ -281,7 +337,7 @@ def main(argv=None) -> None:
     }
     log_path.write_text(json.dumps(log, indent=1))
     print(
-        f"best val mse {best:.4f} at step {best_step}, bce {best_bce:.4f} at step "
+        f"best val mse {best_mse_at_snap:.4f} at step {best_step}, bce {best_bce:.4f} at step "
         f"{best_bce_step}; {wall:.0f}s for {last_step} steps; {n_params} params; "
         f"wrote {args.out} and {log_path}"
     )

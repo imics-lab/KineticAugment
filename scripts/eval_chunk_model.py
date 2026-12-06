@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""
+Compare chunk diffusion models on sampling quality (no SMPL-X fitting needed).
+
+Clip sets, loaded like scripts/train_chunk_model.py (left-handed signers mirrored back):
+  val            WLASL `val` clips of signers that are not held out
+  held_out_rest  clips of the held-out signers (limits file) that start and end at rest
+Per model and set: noise sensitivity of the predicted x0 at steps 0/20/40, free-run wrist path
+ratio generated/real (mean over clips and seeds), median first-frame jump over the median real
+step, seed spread (mean pairwise right-wrist distance across seeds, metres) and the pass/fail of
+each criterion in docs/superpowers/specs/2026-12-06-chunk-model-retrain-design.md.
+
+Usage:
+    python scripts/eval_chunk_model.py --models data/generation_cache/model/chunk_model.pt \\
+        data/generation_cache/model/chunk_model_v2.pt --out /tmp/chunk_eval.json
+"""
+
+import argparse
+import itertools
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from train_next_frame import split_clips  # noqa: E402
+
+STEPS = (0, 20, 40)
+RIGHT_WRIST = 16
+CRITERIA = {"sensitivity": "step-0 slope >= 0.8", "path": "path ratio 0.8-1.2", "jump": "jump <= 1"}
+
+
+def _mean(xs):
+    xs = [x for x in xs if np.isfinite(x)]
+    return float(np.mean(xs)) if xs else float("nan")
+
+
+def _seed_spread(runs):
+    """Mean pairwise right-wrist distance between runs, over the generated frames."""
+    paths = [np.asarray([f.body[RIGHT_WRIST] for f in r[1:]]) for r in runs]
+    dists = [np.linalg.norm(a - b, axis=-1) for a, b in itertools.combinations(paths, 2)]
+    return _mean([np.nanmean(d) for d in dists]) if dists else float("nan")
+
+
+def evaluate_set(bundle, items, seeds):
+    """items: (gloss, frames) pairs. Returns the metrics dict for one clip set."""
+    import torch
+
+    from kinetic_augment.generation.chunk_diffusion import gather_windows, stack_clips
+    from kinetic_augment.generation.chunk_eval import (
+        first_frame_jump,
+        free_run,
+        noise_sensitivity,
+        real_step,
+        wrist_path,
+    )
+
+    cfg = bundle.config
+    gidx = {g: i for i, g in enumerate(bundle.glosses)}
+    items = [(g, f) for g, f in items if g in gidx and len(f) > cfg.k]
+    out = {"n_clips": len(items)}
+    if not items:
+        return out
+    data = stack_clips([f for _, f in items], [gidx[g] for g, _ in items], cfg.k, cfg.horizon)
+    arr = {k: torch.as_tensor(v) for k, v in data.items()}
+    starts = arr["starts"]
+    if len(starts) > 256:
+        starts = starts[torch.as_tensor(np.linspace(0, len(starts) - 1, 256).astype(int))]
+    w = gather_windows(arr, starts, cfg.k, cfg.horizon, cfg.relative)
+    idx = arr["starts"].eq(starts[:, None]).int().argmax(1)
+    w["gloss"], w["progress"] = arr["gloss"][idx], arr["progress"][idx]
+    sens = noise_sensitivity(bundle, w, steps=STEPS)
+
+    ratios, spreads, jumps, steps_real = [], [], [], []
+    for gloss, frames in items:
+        real = wrist_path(frames, cfg.k)
+        runs = [free_run(bundle, gloss, frames, cfg.k, seed=s) for s in range(seeds)]
+        if real > 0:
+            ratios += [wrist_path(r, cfg.k) / real for r in runs]
+        spreads.append(_seed_spread(runs))
+        jumps.append(first_frame_jump(bundle, gloss, frames, cfg.k, tuple(range(seeds))))
+        steps_real.append(real_step(frames, cfg.k))
+    path_ratio = _mean(ratios)
+    jump_ratio = float(np.nanmedian(jumps) / np.nanmedian(steps_real))
+    out.update(
+        sensitivity={str(k): v for k, v in sens.items()},
+        path_ratio=path_ratio,
+        jump_ratio=jump_ratio,
+        seed_spread=_mean(spreads),
+    )
+    out["pass"] = {
+        "sensitivity": bool(sens[0] >= 0.8),
+        "path": bool(0.8 <= path_ratio <= 1.2),
+        "jump": bool(jump_ratio <= 1.0),
+    }
+    return out
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    ap.add_argument("--models", type=Path, nargs="+", required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--max-clips", type=int, default=20, help="per clip set")
+    ap.add_argument("--seeds", type=int, default=4)
+    ap.add_argument("--cache", type=Path, default=Path("data/generation_cache"))
+    ap.add_argument("--csv", type=Path, default=Path("data/wlasl/clip_glosses.csv"))
+    ap.add_argument("--limits", type=Path, default=Path("configs/generation_limits.yaml"))
+    ap.add_argument("--left-handed", type=Path, default=Path("configs/left_handed_signers.yaml"))
+    args = ap.parse_args(argv)
+
+    from kinetic_augment.body_model.hand_observations import load_hand_clip
+    from kinetic_augment.generation.checks import load_limits
+    from kinetic_augment.generation.chunk_diffusion import (
+        ChunkBundle,
+        load_left_handed_signers,
+        to_right_handed,
+    )
+    from kinetic_augment.generation.chunk_eval import is_rest_to_rest
+    from kinetic_augment.generation.frames import frames_from_hand_clip
+
+    held = load_limits(args.limits).meta.get("held_out_signers") or []
+    roles = split_clips(args.csv, held, args.cache)
+    lefties = load_left_handed_signers(args.left_handed)
+
+    def load(rows):
+        return [
+            (
+                r["gloss"],
+                to_right_handed(
+                    frames_from_hand_clip(load_hand_clip(args.cache / f"{r['clip_id']}_hands.npz")),
+                    r["signer_id"] in lefties,
+                ),
+            )
+            for r in rows
+        ]
+
+    val = load(roles["val"])[: args.max_clips]
+    rest = [it for it in load(roles["test"]) if is_rest_to_rest(it[1])][: args.max_clips]
+    sets = {"val": val, "held_out_rest": rest}
+
+    results = {}
+    for path in args.models:
+        bundle = ChunkBundle.load(path)
+        res = {name: evaluate_set(bundle, items, args.seeds) for name, items in sets.items()}
+        res["n_clips"] = {name: len(items) for name, items in sets.items()}
+        results[str(path)] = res
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(results, indent=1))
+
+    print(f"criteria: {CRITERIA}")
+    head = f"{'model':32s} {'set':14s} {'n':>3s} {'sens0':>6s} {'sens20':>6s} {'sens40':>6s} "
+    print(head + f"{'path':>6s} {'jump':>6s} {'spread':>7s}  pass")
+    for path, res in results.items():
+        for name in sets:
+            r = res[name]
+            if "sensitivity" not in r:
+                print(f"{Path(path).name[:32]:32s} {name:14s} {r['n_clips']:3d}  no clips")
+                continue
+            s, ok = r["sensitivity"], r["pass"]
+            print(
+                f"{Path(path).name[:32]:32s} {name:14s} {r['n_clips']:3d} "
+                f"{s['0']:6.2f} {s['20']:6.2f} {s['40']:6.2f} {r['path_ratio']:6.2f} "
+                f"{r['jump_ratio']:6.2f} {r['seed_spread']:7.4f}  "
+                + " ".join(f"{k}={'ok' if v else 'FAIL'}" for k, v in ok.items())
+            )
+    print(f"wrote {args.out}")
+
+
+if __name__ == "__main__":
+    main()
