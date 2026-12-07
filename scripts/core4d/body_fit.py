@@ -143,14 +143,21 @@ def mp_joints(pose_world):
 
 
 def errors(pred, gt):
-    """Root-relative and per-set PA errors, each (T, 22) with NaN outside the set (mm)."""
+    """
+    Root-relative, per-set PA and per-set rotation-only errors, each (T, 22) with NaN outside the
+    set (mm), plus the per-set rotation angle (T,) degrees. Rotation-only = rigid rotation about
+    the mid-hip per frame, no scale: it separates global orientation error from pose error.
+    """
     root = core4d.mpjpe_root_relative(pred, gt)
-    pa = {}
+    pa, rot, ang = {}, {}, {}
     for name, ids in SETS.items():
         e = np.full(root.shape, np.nan)
         e[:, ids] = core4d.pa_mpjpe(pred[:, ids], gt[:, ids])  # NaN frames give NaN
         pa[name] = e
-    return root, pa
+        e = np.full(root.shape, np.nan)
+        e[:, ids], ang[name] = core4d.rotation_aligned_mpjpe(pred[:, ids], gt[:, ids])
+        rot[name] = e
+    return root, pa, rot, ang
 
 
 def acceleration_error(pred, gt, fps, ok):
@@ -272,12 +279,14 @@ def score_view(view, root, models, out_dir, refit):
         "up_cam": up_cam.tolist(),
         "pitch_deg": float(np.degrees(np.arccos(-up_cam[1]))),
     }
-    root_e, pa_e = {}, {}
+    root_e, pa_e, rot_e, rot_a = {}, {}, {}, {}
     for m in METHODS:
-        r, pa = errors(pos[m], gt22)
+        r, pa, rot, ang = errors(pos[m], gt22)
         root_e[m] = np.where(ok[:, None], r, np.nan)
         pa_e[m] = {k: np.where(ok[:, None], v, np.nan) for k, v in pa.items()}
-    res["root_err"], res["pa_err"] = root_e, pa_e
+        rot_e[m] = {k: np.where(ok[:, None], v, np.nan) for k, v in rot.items()}
+        rot_a[m] = {k: np.where(ok, v, np.nan) for k, v in ang.items()}
+    res["root_err"], res["pa_err"], res["rot_err"], res["rot_angle"] = root_e, pa_e, rot_e, rot_a
     # targets
     res["acc_err"] = {m: acceleration_error(pos[m], gt22, fps, ok) for m in ["full"] + VARIANTS}
     feet = {m: pos[m][:, list(FEET)] for m in ["full"] + VARIANTS}
@@ -330,7 +339,10 @@ def pooled(results, key, method, joints, kind="root", pa_set=None):
     """All (frame, joint) samples of ``joints`` over every view, as a flat array."""
     out = []
     for r in results:
-        e = r["root_err"][method] if kind == "root" else r["pa_err"][method][pa_set]
+        if kind == "root":
+            e = r["root_err"][method]
+        else:
+            e = r["pa_err" if kind == "pa" else "rot_err"][method][pa_set]
         out.append(e[:, joints].reshape(-1))
     v = np.concatenate(out)
     return v[np.isfinite(v)]
@@ -358,6 +370,7 @@ def group_table(results):
             table[m][g] = {
                 "root": stat(pooled(results, None, m, ids)),
                 "pa": stat(pooled(results, None, m, ids, "pa", pa_set)),
+                "rot_only": stat(pooled(results, None, m, ids, "rot", pa_set)),
                 "pa_aligned_on": pa_set,
             }
         sets = {"mediapipe": ["P8", "P12"], "arms": ["P8"]}.get(m, ["P8", "P12", "P22"])
@@ -365,6 +378,7 @@ def group_table(results):
             table[m][s] = {
                 "root": stat(pooled(results, None, m, SETS[s])),
                 "pa": stat(pooled(results, None, m, SETS[s], "pa", s)),
+                "rot_only": stat(pooled(results, None, m, SETS[s], "rot", s)),
                 "pa_aligned_on": s,
             }
     return table
@@ -392,18 +406,27 @@ def arm_bar(results):
 
 def verdicts(results):
     base_root = pooled(results, None, "full", SETS["P22"]).mean()
+    base_rot = pooled(results, None, "full", SETS["P22"], "rot", "P22").mean()
     out = {}
     for m in VARIANTS:
         d_root = float(pooled(results, None, m, SETS["P22"]).mean() - base_root)
         if m.startswith("b1"):
-            a0 = np.concatenate([r["acc_err"]["full"] for r in results]).mean()
-            a1 = np.concatenate([r["acc_err"][m] for r in results]).mean()
-            target = {
-                "name": "acceleration error vs GT (m/s^2)",
-                "raw": float(a0),
-                "fixed": float(a1),
-                "improves": bool(a1 < a0),
-            }
+            acc0 = np.concatenate([r["acc_err"]["full"] for r in results])
+            acc1 = np.concatenate([r["acc_err"][m] for r in results])
+            if not len(acc0):
+                target = {
+                    "name": "acceleration error vs GT (m/s^2)",
+                    "improves": None,
+                    "note": "no three consecutive scored frames",
+                }
+            else:
+                a0, a1 = acc0.mean(), acc1.mean()
+                target = {
+                    "name": "acceleration error vs GT (m/s^2)",
+                    "raw": float(a0),
+                    "fixed": float(a1),
+                    "improves": bool(a1 < a0),
+                }
         elif m.startswith("b2"):
             h0 = pooled(results, None, "full", GROUPS["head"]).mean()
             h1 = pooled(results, None, m, GROUPS["head"]).mean()
@@ -437,39 +460,99 @@ def verdicts(results):
                 }
         improves = target.get("improves")
         if improves is None:
-            verdict = "needs owner review"
+            verdict = "n/a (no data)"
         elif d_root > FAILS_MM or not improves:
             verdict = "fails"
         elif d_root <= WORKS_MM:
             verdict = "works"
         else:
             verdict = "needs owner review"
+        d_rot = float(pooled(results, None, m, SETS["P22"], "rot", "P22").mean() - base_rot)
+        reason = "P22 root-relative MPJPE %+.2f mm (rotation-only %+.2f mm); target: %s" % (
+            d_root,
+            d_rot,
+            target["name"],
+        )
+        if improves is not None and "raw" in target:
+            reason += " %.2f -> %.2f" % (target["raw"], target["fixed"])
+        if m.startswith("b3"):
+            reason += (
+                "; the MPJPE-does-not-rise half is vacuous for B3 (root-relative MPJPE ignores "
+                "translation and B3 edits only translation); the skate gain %s is nominal"
+                % (
+                    "%.1f -> %.1f mm/frame" % (target["raw_error"], target["fixed_error"])
+                    if "raw_error" in target
+                    else "n/a"
+                )
+            )
         out[m] = {
             "correction": CORRECTION[m],
             "p22_root_mpjpe_delta_mm": d_root,
+            "p22_rotation_only_mpjpe_delta_mm": d_rot,
             "target": target,
             "verdict": verdict,
+            "reason": reason,
         }
     return out
 
 
-def per_view_rows(results):
-    def mean(r, m, ids):
-        v = r["root_err"][m][:, ids].reshape(-1)
-        return float(np.nanmean(v)) if np.isfinite(v).any() else None
+def angle_summary(results, method="mediapipe", aset="P12"):
+    """Per-view median rotation (degrees) of the rotation-only alignment, and its spread."""
+    per = {}
+    for r in results:
+        v = r["rot_angle"][method][aset]
+        if np.isfinite(v).any():
+            per[r["view"]] = float(np.nanmedian(v))
+    vals = np.array(list(per.values()))
+    return {
+        "per_view_median_deg": per,
+        "median_of_views_deg": float(np.median(vals)) if len(vals) else None,
+        "min_deg": float(vals.min()) if len(vals) else None,
+        "max_deg": float(vals.max()) if len(vals) else None,
+    }
 
-    return [
-        {
+
+def per_view_rows(results):
+    """Per view: counts, the full group table (every method, root / PA / rotation-only), the
+    corrections' deltas and targets, and the rotation angles."""
+    rows = []
+    for r in results:
+        row = {
             "view": r["view"],
             "frames": r["T"],
             "flagged": r["flagged"],
             "scored": r["scored"],
             "camera_pitch_deg": round(r["pitch_deg"], 1),
-            "root_P8_mm": {m: mean(r, m, SETS["P8"]) for m in ("mediapipe", "arms", "full")},
-            "root_P12_mm": {m: mean(r, m, SETS["P12"]) for m in ("mediapipe", "full")},
+            "head_clamp_frames_touched": r["head_clamp_touched"],
+            "gt_stance_frames": r["gt_stance_frames"],
         }
-        for r in results
-    ]
+        if r["scored"] > 0:
+            row["groups"] = group_table([r])
+            row["corrections"] = verdicts([r])
+            row["median_rotation_deg"] = {
+                m: {k: _num(np.nanmedian(v)) for k, v in r["rot_angle"][m].items()}
+                for m in ("mediapipe", "arms", "full")
+            }
+        rows.append(row)
+    return rows
+
+
+def _num(x):
+    return float(x) if np.isfinite(x) else None
+
+
+def excluded_views(results):
+    out = []
+    for r in results:
+        if r["scored"] == 0:
+            out.append(
+                {
+                    "view": r["view"],
+                    "reason": "no scored frame: %d of %d frames flagged wrong-person"
+                    % (r["flagged"], r["T"]),
+                }
+            )
+    return out
 
 
 # --------------------------------------------------------------------------------------------
@@ -566,7 +649,18 @@ def main():
     live = [r for r in results if r["scored"] > 0]
     metrics = {
         "views": per_view_rows(results),
+        "views_excluded": excluded_views(results),
         "views_scored": len(live),
+        "mediapipe_rotation_vs_gt_P12": angle_summary(live),
+        "full_rotation_vs_gt_P12": angle_summary(live, "full"),
+        "notes": [
+            "The ~180 mm root-relative error of the MediaPipe input is mostly global orientation "
+            "and depth error, not pose: PA (similarity) and rotation-only (rigid rotation about the "
+            "mid-hip, no scale) errors are the pose-only numbers; the per-view median rotation "
+            "angle of MediaPipe vs GT is in mediapipe_rotation_vs_gt_P12.",
+            "B3 edits only translation, so root-relative MPJPE cannot rise: the 'MPJPE does not "
+            "rise' half of its verdict is vacuous; its skate gain is nominal.",
+        ],
         "frames_scored": int(sum(r["scored"] for r in results)),
         "frames_flagged": int(sum(r["flagged"] for r in results)),
         "frames_total": int(sum(r["T"] for r in results)),
@@ -604,6 +698,11 @@ def main():
         },
         "wall_s": round(time.time() - t_all, 1),
     }
+    old = out_dir / "metrics.json"
+    if args.no_media and old.exists():
+        kept = json.loads(old.read_text()).get("review_videos")
+        if kept:
+            metrics["review_videos"] = kept
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=1))
     log("wrote %s" % (out_dir / "metrics.json"))
 

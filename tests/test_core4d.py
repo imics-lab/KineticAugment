@@ -234,3 +234,24 @@ def test_body_fit_metric_helpers():
     scored[:3] = False
     st = b.gt_stance(gfeet, 15.0, scored)
     assert st[:, 0].tolist() == [False] * 3 + [True] * (T - 3) and not st[:, 1].any()
+
+
+def test_rotation_aligned_mpjpe_removes_rotation_only():
+    rng = np.random.default_rng(1)
+    gt = rng.normal(size=(3, 8, 3)) * 0.3
+    gt[:, 1] = [0.1, 0, 0]
+    gt[:, 2] = [-0.1, 0, 0]
+    ang = np.radians(30.0)
+    rot = np.array([[np.cos(ang), 0, np.sin(ang)], [0, 1, 0], [-np.sin(ang), 0, np.cos(ang)]])
+    pred = gt @ rot.T + np.array([1.0, 2.0, 3.0])  # rotated about the origin, then shifted
+    # the shift is removed by the mid-hip subtraction; the rotation by the alignment
+    err, angle = core4d.rotation_aligned_mpjpe(pred, gt)
+    assert err.max() < 1e-6
+    np.testing.assert_allclose(angle, 30.0, atol=1e-6)
+    # scale is not removed (unlike PA)
+    err_s, _ = core4d.rotation_aligned_mpjpe(pred * 1.1, gt)
+    assert err_s.min() > 1.0 and core4d.pa_mpjpe(pred * 1.1, gt).max() < 1e-6
+    bad = pred.copy()
+    bad[1, 4] = np.nan
+    e2, a2 = core4d.rotation_aligned_mpjpe(bad, gt)
+    assert np.isnan(e2[1]).all() and np.isnan(a2[1]) and np.isfinite(e2[0]).all()

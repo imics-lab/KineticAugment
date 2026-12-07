@@ -413,3 +413,29 @@ def map_landmarks_to_full(xyz_crop: np.ndarray, boxes: np.ndarray, frame_shape: 
         out[t, ..., :2] = crop_norm_to_full_norm(a[t, ..., :2], boxes[t], frame_shape)
         out[t, ..., 2] = a[t, ..., 2] * (x1 - x0) / float(W)
     return out
+
+
+def rotation_aligned_mpjpe(pred: np.ndarray, gt: np.ndarray):
+    """
+    Per-joint error in mm after a per-frame rigid rotation about the mid-hip (no scale, no shift).
+
+    ``pred`` and ``gt`` are (T, J, 3) metres with joints 1 and 2 present; both are made
+    root-relative (mid-hip subtracted), then ``pred`` is rotated onto ``gt`` by the Kabsch
+    rotation over all J joints. Returns ``(error (T, J) mm, angle (T,) degrees)``, the angle being
+    the rotation applied; frames with a non-finite joint give NaN for both.
+    """
+    p = np.asarray(pred, dtype=np.float64)
+    g = np.asarray(gt, dtype=np.float64)
+    p = p - p[:, list(MID_HIP)].mean(axis=1, keepdims=True)
+    g = g - g[:, list(MID_HIP)].mean(axis=1, keepdims=True)
+    err = np.full(p.shape[:2], np.nan)
+    ang = np.full(p.shape[0], np.nan)
+    for t in range(p.shape[0]):
+        if not (np.isfinite(p[t]).all() and np.isfinite(g[t]).all()):
+            continue
+        u, _, vt = np.linalg.svd(p[t].T @ g[t])
+        d = np.sign(np.linalg.det(vt.T @ u.T)) or 1.0
+        rot = vt.T @ np.diag([1.0, 1.0, d]) @ u.T
+        err[t] = np.linalg.norm(p[t] @ rot.T - g[t], axis=-1) * 1000.0
+        ang[t] = np.degrees(np.arccos(np.clip((np.trace(rot) - 1.0) / 2.0, -1.0, 1.0)))
+    return err, ang
