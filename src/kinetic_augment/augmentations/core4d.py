@@ -12,6 +12,7 @@ human_object_segmentations/<date>/<seq>/camera<c>_mask.npz, object_models/<categ
 """
 
 import json
+import warnings
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -332,3 +333,83 @@ def mask_box_norm(mask: np.ndarray, label: int, min_pixels: int = 1) -> Optional
     ys, xs = np.flatnonzero(m.any(axis=1)), np.flatnonzero(m.any(axis=0))
     H, W = mask.shape
     return np.array([xs[0] / W, ys[0] / H, (xs[-1] + 1) / W, (ys[-1] + 1) / H])
+
+
+# --------------------------------------------------------------------------------------------
+# Crops from GT, wrong-person check
+# --------------------------------------------------------------------------------------------
+# MediaPipe pose landmark -> SMPL-X joint: shoulders, elbows, wrists, hips, knees, ankles.
+MP_TO_SMPLX = {
+    11: 16,
+    12: 17,
+    13: 18,
+    14: 19,
+    15: 20,
+    16: 21,
+    23: 1,
+    24: 2,
+    25: 4,
+    26: 5,
+    27: 7,
+    28: 8,
+}
+# The subset the wrong-person check compares: shoulders, elbows, wrists, hips.
+CHECK_MP = (11, 12, 13, 14, 15, 16, 23, 24)
+
+
+def joint_box_track(joints_uv: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Per-frame box of projected joints (T, J, 2): returns centres (T, 2) and sizes (T,) (the longer
+    box side in pixels). Joints that are not finite are ignored; frames with none give NaN.
+    """
+    p = np.asarray(joints_uv, dtype=np.float64)
+    finite = np.isfinite(p).all(axis=-1)
+    q = np.where(finite[..., None], p, np.nan)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        lo, hi = np.nanmin(q, axis=1), np.nanmax(q, axis=1)
+    return (lo + hi) / 2.0, (hi - lo).max(axis=-1)
+
+
+def crop_out_size(side: int, minimum: int = 512, maximum: int = 1080) -> int:
+    """Output size of a square crop video: the crop's own size, raised to ``minimum``, even."""
+    size = int(min(max(side, minimum), maximum))
+    return size - size % 2
+
+
+def wrong_person_flags(pose_px: np.ndarray, own_px: np.ndarray, other_px: np.ndarray):
+    """
+    Frames where the detected pose lies closer to the other person than to the target.
+
+    Args:
+        pose_px: (T, K, 2) detected landmarks in full-frame pixels (NaN where absent).
+        own_px, other_px: (T, K, 2) the target's and the other person's GT projections of the same
+            K joints.
+
+    Returns:
+        ``(flag (T,) bool, d_own (T,), d_other (T,))`` with the mean landmark distance in pixels;
+        a frame with no finite landmark gets NaN distances and is not flagged.
+    """
+    p = np.asarray(pose_px, dtype=np.float64)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        d_own = np.nanmean(np.linalg.norm(p - own_px, axis=-1), axis=1)
+        d_other = np.nanmean(np.linalg.norm(p - other_px, axis=-1), axis=1)
+    return d_other < d_own, d_own, d_other
+
+
+def map_landmarks_to_full(xyz_crop: np.ndarray, boxes: np.ndarray, frame_shape: Tuple[int, int]):
+    """
+    Map crop-normalised MediaPipe image landmarks (T, ..., 3) to full-frame normalised ones.
+
+    x and y follow the per-frame box; z (MediaPipe scales it like x, in image widths) is rescaled
+    from crop widths to full-frame widths. NaN stays NaN.
+    """
+    a = np.asarray(xyz_crop, dtype=np.float64)
+    H, W = frame_shape
+    out = np.array(a)
+    for t in range(len(a)):
+        x0, y0, x1, y1 = boxes[t]
+        out[t, ..., :2] = crop_norm_to_full_norm(a[t, ..., :2], boxes[t], frame_shape)
+        out[t, ..., 2] = a[t, ..., 2] * (x1 - x0) / float(W)
+    return out

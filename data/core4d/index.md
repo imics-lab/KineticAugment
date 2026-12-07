@@ -14,6 +14,10 @@ Hugging Face `leolyliu/CORE4D`. Everything here except this index is git-ignored
 | `human_object_segmentations/<date>/<seq>/` | `camera<c>_mask.npz` (labels 0 background, 1 person 1, 2 person 2, 3 object; mask k is motion frame 3k) |
 | `object_models/<category>/` | Object meshes `<name>_m.obj` in metres |
 | `experiments/gt/` | Output of `scripts/core4d/build_gt.py`: `alignment.json`, `metrics.json`, `views.json`, `<date>_<seq>.npz` GT caches, `<view>.jpg` overlays |
+| `experiments/crops/` | `<view>.mp4` oracle crop videos and `<view>_crop.json` per-frame boxes (`scripts/core4d/run_landmarks.py`) |
+| `experiments/landmarks/` | `<view>_RGB_hands.npz`, `<view>_RGB_face.npz` (full-frame normalised, 1920x1080), `<view>_wrong_person.json`, `wrong_person.json` summary |
+| `experiments/body/` | `<view>_full.npz`, `<view>_arms.npz` fit caches, `<view>_scores.pkl`, `metrics.json`, `review_b1.mp4 to review_b3.mp4` (`scripts/core4d/body_fit.py`) |
+| `experiments/logs/` | Run logs |
 | `index.md` | This index |
 
 ## GT cache keys (`experiments/gt/<date>_<seq>.npz`)

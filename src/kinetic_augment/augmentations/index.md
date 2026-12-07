@@ -27,5 +27,5 @@
 | `report.py` | `measure(base, aug, aligned)`: wrist movement, bone-length change, wrist jitter ratio, face rigidity, closest hand-to-face distance and in-frame share for one augmented run |
 | `contact.py` | Hands23 contact track per anatomical hand (side matching by nearest pose wrist), contact windows (hysteresis rule, body cross-check confidence), and comparison with hand-labelled windows; data only, nothing enforces contact |
 | `etri.py` | ETRI-Activity3D full-body round trip: loader, `build_etri_clip` (contact windows and per-frame camera attached), per-group read-back errors, `<n>_full.npz` cache and the full-vs-arms report |
-| `core4d.py` | Model-free CORE4D helpers: sequence and camera loader, projection, hand vertex ids, surface densification, contact distance, root-relative and Procrustes MPJPE, oracle crop track and crop-to-frame mapping |
+| `core4d.py` | Model-free CORE4D helpers: sequence and camera loader, projection, hand vertex ids, surface densification, contact distance, root-relative and Procrustes MPJPE, oracle crop track and crop-to-frame mapping, wrong-person flags, MediaPipe-to-SMPL-X joint map |
 | `index.md` | This index |

@@ -142,3 +142,95 @@ def test_build_gt_skips_sequences_without_masks(tmp_path):
     assert usable == ["20230101/001"] and skipped == ["20230101/002", "20230101/003"]
     assert b.missing_masks(tmp_path, "20230101/002") == [2, 3, 4]
     assert b.pick_views([]) == []
+
+
+def test_joint_box_track_and_crop_out_size():
+    uv = np.full((3, 4, 2), np.nan)
+    uv[0] = [[100, 200], [300, 260], [200, 400], [np.nan, np.nan]]
+    uv[1] = [[0, 0], [10, 20], [5, 5], [2, 2]]
+    centres, sizes = core4d.joint_box_track(uv)
+    np.testing.assert_allclose(centres[0], [200, 300])
+    assert sizes[0] == pytest.approx(200.0)  # longer side: height 200 vs width 200
+    np.testing.assert_allclose(sizes[1], 20.0)
+    assert np.isnan(centres[2]).all() and np.isnan(sizes[2])
+    assert core4d.crop_out_size(300) == 512
+    assert core4d.crop_out_size(713) == 712  # even (libx264)
+    assert core4d.crop_out_size(2000) == 1080
+
+
+def test_wrong_person_flags():
+    own = np.zeros((3, 2, 2))
+    other = np.full((3, 2, 2), 100.0)
+    pose = np.array([[[1.0, 0], [0, 1.0]], [[99.0, 100], [100, 99.0]], [[np.nan, np.nan]] * 2])
+    flag, d_own, d_other = core4d.wrong_person_flags(pose, own, other)
+    assert flag.tolist() == [False, True, False]
+    assert np.isnan(d_own[2]) and np.isnan(d_other[2])
+    assert d_own[0] == pytest.approx(1.0)
+    # a missing landmark is ignored, not counted as far away
+    pose[0, 1] = np.nan
+    assert core4d.wrong_person_flags(pose, own, other)[1][0] == pytest.approx(1.0)
+
+
+def test_map_landmarks_to_full_scales_xy_and_z():
+    boxes = np.array([[480, 0, 1080, 600], [0, 480, 600, 1080]])
+    lm = np.zeros((2, 2, 3))
+    lm[:, 0] = [0.5, 0.5, 0.1]
+    lm[:, 1] = [1.0, 0.0, np.nan]
+    out = core4d.map_landmarks_to_full(lm, boxes, (1080, 1920))
+    np.testing.assert_allclose(out[0, 0, :2], [(480 + 300) / 1920, 300 / 1080])
+    np.testing.assert_allclose(out[1, 0, :2], [300 / 1920, (480 + 300) / 1080])
+    assert out[0, 0, 2] == pytest.approx(0.1 * 600 / 1920)
+    assert np.isnan(out[0, 1, 2])
+    np.testing.assert_allclose(out[0, 1, :2], [1080 / 1920, 0.0])
+    assert core4d.MP_TO_SMPLX[15] == 20 and set(core4d.CHECK_MP) <= set(core4d.MP_TO_SMPLX)
+
+
+def _load_body_fit():
+    import importlib.util
+    from pathlib import Path
+
+    pytest.importorskip("torch")
+    path = Path(__file__).resolve().parents[1] / "scripts" / "core4d" / "body_fit.py"
+    spec = importlib.util.spec_from_file_location("core4d_body_fit", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_body_fit_metric_helpers():
+    b = _load_body_fit()
+    T = 12
+    t = np.arange(T, dtype=float)
+    # mp_joints puts MediaPipe landmarks into SMPL-X slots and leaves the rest NaN
+    world = np.zeros((T, 33, 3))
+    world[:, 15] = [1.0, 2.0, 3.0]
+    mpj = b.mp_joints(world)
+    np.testing.assert_allclose(mpj[:, 20], np.tile([1.0, 2.0, 3.0], (T, 1)))
+    assert np.isnan(mpj[:, 0]).all() and mpj.shape == (T, 22, 3)
+    # acceleration error: GT is static, the fit shakes by 1 mm at 15 fps on one joint
+    gt = np.zeros((T, 22, 3))
+    pred = gt.copy()
+    pred[:, 5, 0] = 0.001 * (-1.0) ** t
+    ok = np.ones(T, bool)
+    acc = b.acceleration_error(pred, gt, 15.0, ok)
+    assert acc.shape == ((T - 2) * 22,)
+    assert acc.max() == pytest.approx(0.004 * 15.0**2)  # |x[t+1] - 2 x[t] + x[t-1]| = 4 mm
+    ok[5] = False  # a gap removes the three triples that include it
+    assert len(b.acceleration_error(pred, gt, 15.0, ok)) == (T - 2 - 3) * 22
+    # skate: a foot sliding 2 mm per frame along x on the floor, plus a vertical move that the
+    # plane projection must ignore; stance only on frames 2..9
+    up = np.array([0.0, -1.0, 0.0])
+    foot = np.zeros((T, 2, 3))
+    foot[:, 0, 0] = 0.002 * t
+    foot[:, 0, 1] = 0.01 * t
+    stance = np.zeros((T, 2), bool)
+    stance[2:10, 0] = True
+    steps = b.skate_steps(foot, stance, up)
+    assert len(steps) == 7 and steps == pytest.approx(2.0)
+    # GT stance: still frames in a run of 5 or more, outside scored frames not counted
+    gfeet = np.zeros((T, 2, 3))
+    gfeet[:, 1, 0] = 0.1 * t  # fast
+    scored = np.ones(T, bool)
+    scored[:3] = False
+    st = b.gt_stance(gfeet, 15.0, scored)
+    assert st[:, 0].tolist() == [False] * 3 + [True] * (T - 3) and not st[:, 1].any()
