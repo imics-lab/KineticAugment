@@ -117,3 +117,28 @@ def test_obj_loader_extents_and_mask_box(tmp_path):
     np.testing.assert_allclose(core4d.mask_box_norm(m, 3), [0.25, 0.1, 0.4, 0.3])
     assert core4d.mask_box_norm(m, 2) is None
     assert core4d.object_mesh_path("/r", "Box001").as_posix() == "/r/object_models/box/box001_m.obj"
+
+
+def _load_build_gt():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "core4d" / "build_gt.py"
+    spec = importlib.util.spec_from_file_location("core4d_build_gt", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_build_gt_skips_sequences_without_masks(tmp_path):
+    b = _load_build_gt()
+    seg = tmp_path / "human_object_segmentations" / "20230101"
+    (seg / "001").mkdir(parents=True)
+    (seg / "002").mkdir(parents=True)
+    for c in range(1, 5):
+        (seg / "001" / f"camera{c}_mask.npz").write_bytes(b"x")
+    (seg / "002" / "camera1_mask.npz").write_bytes(b"x")  # incomplete
+    usable, skipped = b.split_by_masks(tmp_path, ["20230101/001", "20230101/002", "20230101/003"])
+    assert usable == ["20230101/001"] and skipped == ["20230101/002", "20230101/003"]
+    assert b.missing_masks(tmp_path, "20230101/002") == [2, 3, 4]
+    assert b.pick_views([]) == []

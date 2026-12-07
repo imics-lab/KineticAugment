@@ -140,9 +140,30 @@ def map_frames(table, col, off, n_video):
     return np.where((idx >= 0) & (idx < n_video), idx, -1)
 
 
+def missing_masks(root, seq_id):
+    """Camera mask files that are absent for a sequence (empty list if complete)."""
+    date, seq = seq_id.split("/")
+    base = root / "human_object_segmentations" / date / seq
+    return [c for c in range(1, 5) if not (base / f"camera{c}_mask.npz").exists()]
+
+
+def split_by_masks(root, seqs):
+    """(usable, skipped) sequence ids; skipped ones lack at least one camera mask file."""
+    usable, skipped = [], []
+    for s in seqs:
+        miss = missing_masks(root, s)
+        if miss:
+            log(f"WARNING skipping {s}: no mask file for camera(s) {miss}")
+            skipped.append(s)
+        else:
+            usable.append(s)
+    return usable, skipped
+
+
 def stage_align(root, seqs, out_dir):
     path = out_dir / "alignment.json"
     data = json.loads(path.read_text()) if path.exists() else {}
+    seqs, _ = split_by_masks(root, seqs)
     for seq_id in seqs:
         if seq_id in data:
             continue
@@ -158,6 +179,11 @@ def stage_align(root, seqs, out_dir):
             frames = decode_small(root / date / seq / f"camera{c}" / "color.mp4")
             masks = core4d.load_masks(root, seq_id, c)
             m = min(len(masks), (len(table) + 2) // 3)
+            if len(masks) < (len(table) + 2) // 3:
+                log(
+                    f"WARNING {seq_id} c{c}: {len(masks)} masks for {(len(table) + 2) // 3} "
+                    "mask frames; truncating"
+                )
             scores = align_scores(frames, small_gt_fg(masks[:m]), table)
             hyp = scores[c - 1, list(OFFSETS).index(0)]
             col, j = np.unravel_index(np.nanargmax(scores), scores.shape)
@@ -256,6 +282,7 @@ def build_gt_one(root, seq_id, align, mapping, hand_ids, out_dir):
         "mask_frames": core4d.MASK_STRIDE * np.arange((T + 2) // 3),
         "contact_dist": contact,
     }
+    m_min = len(out["mask_frames"])
     for c in range(1, 5):
         K, w2c = cams[c]
         pre = f"c{c}_"
@@ -273,7 +300,11 @@ def build_gt_one(root, seq_id, align, mapping, hand_ids, out_dir):
         out[pre + "obj_rot"] = np.einsum("ij,tjk->tik", w2c[:3, :3], R_obj)
         masks = core4d.load_masks(root, seq_id, c)
         M = len(out["mask_frames"])
+        if len(masks) < M:
+            log(f"WARNING {seq_id} c{c}: {len(masks)} masks for {M} mask frames; truncating")
+            M = len(masks)
         masks = masks[:M]
+        m_min = min(m_min, M)
         area = np.zeros((M, 3))
         box = np.full((M, 4), np.nan)
         for k, m in enumerate(masks):
@@ -282,12 +313,16 @@ def build_gt_one(root, seq_id, align, mapping, hand_ids, out_dir):
             if b is not None:
                 box[k] = b
         out[pre + "mask_area"], out[pre + "obj_box"] = area, box
-    out["mask_frames"] = out["mask_frames"][:M]
+    out["mask_frames"] = out["mask_frames"][:m_min]
+    for c in range(1, 5):
+        out[f"c{c}_mask_area"] = out[f"c{c}_mask_area"][:m_min]
+        out[f"c{c}_obj_box"] = out[f"c{c}_obj_box"][:m_min]
     np.savez_compressed(out_dir / f"{seq_name(seq_id)}.npz", **out)
     log(f"{seq_id}: GT cache written in {time.time() - t0:.0f}s (T={T}, M={M}, {seq['obj_name']})")
 
 
 def stage_gt(root, seqs, out_dir, model_dir):
+    seqs, skipped = split_by_masks(root, seqs)
     align = json.loads((out_dir / "alignment.json").read_text())
     summary, mapping = decide_mapping(align, seqs)
     log(
@@ -300,7 +335,14 @@ def stage_gt(root, seqs, out_dir, model_dir):
             build_gt_one(root, seq_id, align, mapping, hand_ids, out_dir)
     metrics_path = out_dir / "metrics.json"
     metrics = json.loads(metrics_path.read_text()) if metrics_path.exists() else {}
-    metrics["alignment"] = {**summary, "sequences": seqs, "per_pair": align}
+    metrics["alignment"] = {
+        **summary,
+        "sequences": seqs,
+        "skipped_no_masks": skipped,
+        "caveat": "Several pairs' best offsets sit at the +-40 scan edge, so passes rely partly "
+        "on the 0.02 IoU tolerance.",
+        "per_pair": {s: align[s] for s in seqs},
+    }
     metrics_path.write_text(json.dumps(metrics, indent=1))
 
 
@@ -340,6 +382,8 @@ def view_candidates(npz, seq_id):
 
 def pick_views(cands):
     cands = sorted(cands, key=lambda v: -v["score"])
+    if not cands:
+        return []
     picked = cands[:1]
     rest = [v for v in cands[1:] if v["camera"] != picked[0]["camera"]] or cands[1:]
     return picked + rest[:1]
@@ -396,8 +440,14 @@ def draw_overlay(root, view, npz, out_path):
 def stage_views(root, seqs, out_dir):
     views = []
     for seq_id in seqs:
-        npz = np.load(out_dir / f"{seq_name(seq_id)}.npz")
-        views += pick_views(view_candidates(npz, seq_id))
+        npz_path = out_dir / f"{seq_name(seq_id)}.npz"
+        if not npz_path.exists():
+            log(f"WARNING no GT cache for {seq_id}; no views")
+            continue
+        picked = pick_views(view_candidates(np.load(npz_path), seq_id))
+        if not picked:
+            log(f"WARNING no candidate views for {seq_id} (all cameras dropped)")
+        views += picked
     (out_dir / "views.json").write_text(json.dumps(views, indent=1))
     log(f"{len(views)} views for {len(seqs)} sequences")
     for v in views:
