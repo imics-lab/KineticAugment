@@ -90,5 +90,6 @@ Run with `pytest tests/` from the repo root.
 | `test_lab_js.py` | Runs the Lab page's Node tests (`tests/js/*.test.js`) on freshly written fixtures; skips without `node` |
 | `test_lab_docs.py` | Tests that every Lab file is in its folder index, AGENTS.md lists the indexes, the setup page is a plain classic page, and the Lab doc is linked |
 | `test_lab_yaml_edit.py` | Builds the Save button's YAML in Node for every lab entry (all knobs moved) and checks each loads with `validate_profile_text`, carries the edits, writes only moved knobs (no demo overrides or `mode_weights`, Ruling R18), keeps every line and comment; skips without `node` |
+| `test_core4d.py` | Tests the CORE4D helpers on synthetic data: projection, Procrustes, contact distance, hand vertex rule, crop track and mapping, OBJ loader |
 | `js/` | Node tests for the Lab page's scripts and their fixture writer (see `js/index.md`) |
 | `index.md` | This index |

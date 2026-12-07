@@ -239,6 +239,10 @@ models/vposer/*.pt
 /data/etri_activity3d/*
 !/data/etri_activity3d/index.md
 
+# CORE4D footage, ground truth and experiment outputs (CC BY 4.0; cite Liu et al., CVPR 2025)
+/data/core4d/*
+!/data/core4d/index.md
+
 # Landmark cache for the generate-check-fix loop (derived; regenerate with scripts/build_generation_cache.py)
 /data/generation_cache/*
 !/data/generation_cache/index.md

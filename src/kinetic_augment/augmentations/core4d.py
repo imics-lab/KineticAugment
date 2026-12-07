@@ -1,0 +1,334 @@
+"""
+CORE4D loader and ground-truth helpers (model-free).
+
+CORE4D-Real (Liu et al., CVPR 2025, CC BY 4.0) gives two people moving one large object, filmed by
+four calibrated cameras, with ground-truth (GT) SMPL-X fits, a 6D object pose and masks. This module
+reads that layout and provides the geometry and metric helpers the CORE4D experiments share. It
+needs numpy and scipy only; nothing here loads SMPL-X (pass the skinning weights in).
+
+Layout under ``root`` (see docs/superpowers/plans/2026-12-06-core4d-ground-truth-validation.md):
+camera_parameters/<date>/camera<c>_{intrinsic.json,extrinsic.txt}, human_object_motions/<date>/<seq>/,
+human_object_segmentations/<date>/<seq>/camera<c>_mask.npz, object_models/<category>/<name>_m.obj.
+"""
+
+import json
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+from kinetic_augment.body_model.alignment import similarity_transform
+
+NUM_JOINTS = 55
+LEFT_HAND_JOINTS = [20] + list(range(25, 40))
+RIGHT_HAND_JOINTS = [21] + list(range(40, 55))
+MID_HIP = (1, 2)
+JOINT_GROUPS = {
+    "arms": [16, 17, 18, 19, 20, 21],
+    "legs": [1, 2, 4, 5, 7, 8, 10, 11],
+    "spine": [0, 3, 6, 9],
+    "head": [12, 15],
+}
+MASK_STRIDE = 3  # mask k belongs to motion frame 3k
+
+
+# --------------------------------------------------------------------------------------------
+# Cameras and projection
+# --------------------------------------------------------------------------------------------
+def load_cameras(root, date: str) -> Dict[int, Tuple[np.ndarray, np.ndarray]]:
+    """Return {camera: (K 3x3, world_to_cam 4x4)} for cameras 1..4 of a recording date."""
+    cam_dir = Path(root) / "camera_parameters" / date
+    out = {}
+    for c in range(1, 5):
+        intr = json.loads((cam_dir / f"camera{c}_intrinsic.json").read_text())
+        K = np.array(intr["intrinsic_matrix"], dtype=np.float64).reshape(3, 3).T
+        cam_to_world = np.loadtxt(cam_dir / f"camera{c}_extrinsic.txt").reshape(4, 4)
+        out[c] = (K, np.linalg.inv(cam_to_world))
+    return out
+
+
+def to_camera(points_world: np.ndarray, world_to_cam: np.ndarray) -> np.ndarray:
+    """Transform (..., 3) world points into the camera frame."""
+    p = np.asarray(points_world, dtype=np.float64)
+    return p @ world_to_cam[:3, :3].T + world_to_cam[:3, 3]
+
+
+def project(points_world: np.ndarray, K: np.ndarray, world_to_cam: np.ndarray):
+    """Pinhole projection of (..., 3) world points. Returns (uv (..., 2) pixels, z (...) metres)."""
+    cam = to_camera(points_world, world_to_cam)
+    z = cam[..., 2]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        uv = np.stack(
+            [K[0, 0] * cam[..., 0] / z + K[0, 2], K[1, 1] * cam[..., 1] / z + K[1, 2]], axis=-1
+        )
+    return uv, z
+
+
+# --------------------------------------------------------------------------------------------
+# Sequences and meshes
+# --------------------------------------------------------------------------------------------
+def load_obj(path) -> Tuple[np.ndarray, np.ndarray]:
+    """Read a Wavefront OBJ: vertices (V, 3) and triangle faces (F, 3) (polygons are fanned)."""
+    verts: List[List[float]] = []
+    faces: List[List[int]] = []
+    for line in Path(path).read_text().splitlines():
+        if line.startswith("v "):
+            verts.append([float(x) for x in line.split()[1:4]])
+        elif line.startswith("f "):
+            idx = [int(tok.split("/")[0]) for tok in line.split()[1:]]
+            idx = [i - 1 if i > 0 else len(verts) + i for i in idx]
+            for k in range(1, len(idx) - 1):
+                faces.append([idx[0], idx[k], idx[k + 1]])
+    return np.array(verts, dtype=np.float64), np.array(faces, dtype=np.int64)
+
+
+def object_mesh_path(root, obj_name: str) -> Path:
+    low = obj_name.lower()
+    return Path(root) / "object_models" / low.rstrip("0123456789") / f"{low}_m.obj"
+
+
+def load_sequence(root, seq_id: str) -> dict:
+    """
+    Load one sequence ``"<date>/<seq>"``.
+
+    Returns a dict: ``persons`` (two dicts with joints (T,127,3), vertices (T,10475,3), betas,
+    global_orient, transl, body_pose, left_hand_pose, right_hand_pose), ``obj_poses`` (T,4,4)
+    model to world, ``obj_name``, ``obj_vertices`` (V,3), ``obj_faces`` (F,3), ``alignment`` (T,6)
+    int table (column c-1 is the working hypothesis for camera c's color.mp4 frame), ``action``
+    (str or None), ``date``, ``seq``.
+    """
+    root = Path(root)
+    date, seq = seq_id.split("/")
+    mot = root / "human_object_motions" / date / seq
+    persons = []
+    for k in (1, 2):
+        persons.append(np.load(mot / f"person{k}_poses.npz", allow_pickle=True)["arr_0"].item())
+    meta = json.loads((mot / "object_metadata.json").read_text())
+    verts, faces = load_obj(object_mesh_path(root, meta["obj_name"]))
+    labels_path = root / "action_labels.json"
+    action = None
+    if labels_path.exists():
+        labels = json.loads(labels_path.read_text())
+        action = labels.get(seq_id)
+        if action is None:
+            action = labels.get(f"{date}_{seq}")
+    return {
+        "date": date,
+        "seq": seq,
+        "persons": persons,
+        "obj_poses": np.load(mot / "smooth_objposes.npy"),
+        "obj_name": meta["obj_name"],
+        "obj_vertices": verts,
+        "obj_faces": faces,
+        "alignment": np.loadtxt(
+            mot / "aligned_frame_ids.txt", delimiter=",", dtype=np.int64
+        ).reshape(-1, 6),
+        "action": action,
+    }
+
+
+def load_masks(root, seq_id: str, camera: int) -> np.ndarray:
+    """(M, 1080, 1920) uint8 labels: 0 background, 1 person 1, 2 person 2, 3 object."""
+    date, seq = seq_id.split("/")
+    path = Path(root) / "human_object_segmentations" / date / seq / f"camera{camera}_mask.npz"
+    return np.load(path)["arr_0"]
+
+
+# --------------------------------------------------------------------------------------------
+# Hands, object surface, contact
+# --------------------------------------------------------------------------------------------
+def hand_vertex_ids(lbs_weights: np.ndarray) -> Dict[str, np.ndarray]:
+    """SMPL-X vertices whose largest skinning weight is the wrist or a finger joint of that hand."""
+    owner = np.argmax(np.asarray(lbs_weights), axis=1)
+    return {
+        "left": np.flatnonzero(np.isin(owner, LEFT_HAND_JOINTS)),
+        "right": np.flatnonzero(np.isin(owner, RIGHT_HAND_JOINTS)),
+    }
+
+
+def densify_surface(vertices: np.ndarray, faces: np.ndarray, spacing: float = 0.005) -> np.ndarray:
+    """
+    Points on a triangle mesh surface at most ``spacing`` apart: the mesh vertices plus a barycentric
+    lattice on every triangle, so large flat faces do not hide contact.
+    """
+    v = np.asarray(vertices, dtype=np.float64)
+    f = np.asarray(faces)
+    tri = v[f]  # (F, 3, 3)
+    edge = np.stack(
+        [
+            np.linalg.norm(tri[:, 1] - tri[:, 0], axis=1),
+            np.linalg.norm(tri[:, 2] - tri[:, 1], axis=1),
+            np.linalg.norm(tri[:, 0] - tri[:, 2], axis=1),
+        ],
+        axis=1,
+    ).max(axis=1)
+    n_per_face = np.maximum(1, np.ceil(edge / spacing).astype(int))
+    chunks = [v]
+    for n in np.unique(n_per_face):
+        sel = tri[n_per_face == n]
+        if n == 1:
+            continue
+        ij = np.array([(i, j) for i in range(n + 1) for j in range(n + 1 - i)], dtype=np.float64)
+        w1, w2 = ij[:, 0] / n, ij[:, 1] / n
+        w0 = 1.0 - w1 - w2
+        bary = np.stack([w0, w1, w2], axis=1)  # (P, 3)
+        chunks.append(np.einsum("pk,fkd->fpd", bary, sel).reshape(-1, 3))
+    return np.concatenate(chunks, axis=0)
+
+
+def contact_distance(hand_verts: np.ndarray, obj_points) -> np.ndarray:
+    """
+    Minimum distance from any hand vertex to the object surface points, in the same units as the
+    inputs (metres). ``hand_verts`` is (N, 3) or (T, N, 3); ``obj_points`` is (P, 3) or a prebuilt
+    ``cKDTree`` (reuse it across frames). Returns a scalar, or (T,) for stacked input.
+    """
+    tree = obj_points if isinstance(obj_points, cKDTree) else cKDTree(np.asarray(obj_points))
+    h = np.asarray(hand_verts, dtype=np.float64)
+    if h.ndim == 2:
+        return float(tree.query(h)[0].min())
+    return np.array([tree.query(x)[0].min() for x in h])
+
+
+def gt_contact(dist: np.ndarray, thr: float = 0.02) -> np.ndarray:
+    """Boolean contact: the minimum distance is below ``thr`` metres. NaN is not in contact."""
+    d = np.asarray(dist, dtype=np.float64)
+    return np.where(np.isfinite(d), d < thr, False)
+
+
+# --------------------------------------------------------------------------------------------
+# Metrics
+# --------------------------------------------------------------------------------------------
+def mpjpe_root_relative(pred: np.ndarray, gt: np.ndarray) -> np.ndarray:
+    """
+    Per-joint error in mm after subtracting each skeleton's mid-hip point ((J1 + J2) / 2).
+    ``pred`` and ``gt`` are (..., J, 3) metres with joints 1 and 2 present. Returns (..., J).
+    """
+    p = np.asarray(pred, dtype=np.float64)
+    g = np.asarray(gt, dtype=np.float64)
+    p = p - p[..., list(MID_HIP), :].mean(axis=-2, keepdims=True)
+    g = g - g[..., list(MID_HIP), :].mean(axis=-2, keepdims=True)
+    return np.linalg.norm(p - g, axis=-1) * 1000.0
+
+
+def pa_mpjpe(pred: np.ndarray, gt: np.ndarray) -> np.ndarray:
+    """
+    Per-joint error in mm after a per-frame similarity (scale, rotation, translation) Procrustes of
+    ``pred`` onto ``gt``. Inputs are (J, 3) or (T, J, 3) metres. Frames with a non-finite joint
+    return NaN.
+    """
+    p = np.asarray(pred, dtype=np.float64)
+    g = np.asarray(gt, dtype=np.float64)
+    single = p.ndim == 2
+    if single:
+        p, g = p[None], g[None]
+    out = np.full(p.shape[:2], np.nan)
+    for t in range(p.shape[0]):
+        if not (np.isfinite(p[t]).all() and np.isfinite(g[t]).all()):
+            continue
+        s, R, tr = similarity_transform(p[t], g[t])
+        aligned = s * p[t] @ R.T + tr
+        out[t] = np.linalg.norm(aligned - g[t], axis=-1) * 1000.0
+    return out[0] if single else out
+
+
+# --------------------------------------------------------------------------------------------
+# Oracle crop
+# --------------------------------------------------------------------------------------------
+def _interp_nan(x: np.ndarray) -> np.ndarray:
+    """Linear interpolation over NaN rows (per column); edge values are held."""
+    x = np.array(x, dtype=np.float64)
+    idx = np.arange(len(x))
+    for j in range(x.shape[1]):
+        ok = np.isfinite(x[:, j])
+        if not ok.any():
+            raise ValueError("no finite centres to track")
+        x[:, j] = np.interp(idx, idx[ok], x[ok, j])
+    return x
+
+
+def _moving_average(x: np.ndarray, window: int) -> np.ndarray:
+    if window <= 1:
+        return x
+    half = window // 2
+    pad = np.pad(x, ((half, half), (0, 0)), mode="edge")
+    kernel = np.ones(2 * half + 1) / (2 * half + 1)
+    return np.stack([np.convolve(pad[:, j], kernel, mode="valid") for j in range(x.shape[1])], 1)
+
+
+def crop_track(
+    centres: np.ndarray,
+    sizes: np.ndarray,
+    frame_shape: Tuple[int, int],
+    margin: float = 0.25,
+    smooth: int = 9,
+) -> np.ndarray:
+    """
+    Per-frame square crop boxes that follow a target and keep one constant size.
+
+    Args:
+        centres: (T, 2) target centre (x, y) in pixels; NaN rows are interpolated.
+        sizes: (T,) the target's extent in pixels per frame (NaN ignored).
+        frame_shape: (H, W) of the full frame.
+        margin: fractional margin added to the 95th percentile of ``sizes``.
+        smooth: moving-average window over the centres.
+
+    Returns:
+        (T, 4) int boxes (x0, y0, x1, y1), all the same side, inside the frame.
+    """
+    H, W = frame_shape
+    s = np.asarray(sizes, dtype=np.float64)
+    side = int(round(min(np.nanpercentile(s, 95) * (1.0 + margin), H, W)))
+    side = max(side, 2)
+    c = _moving_average(_interp_nan(np.asarray(centres, dtype=np.float64)), smooth)
+    x0 = np.clip(np.round(c[:, 0] - side / 2.0), 0, W - side).astype(int)
+    y0 = np.clip(np.round(c[:, 1] - side / 2.0), 0, H - side).astype(int)
+    return np.stack([x0, y0, x0 + side, y0 + side], axis=1)
+
+
+def crop_to_full(points_crop: np.ndarray, box, out_size: int) -> np.ndarray:
+    """Map (..., 2) pixels of a crop video (square, ``out_size`` px) to full-frame pixels."""
+    x0, y0, x1, _ = box
+    scale = (x1 - x0) / float(out_size)
+    return np.asarray(points_crop, dtype=np.float64) * scale + np.array([x0, y0], dtype=np.float64)
+
+
+def full_to_crop(points_full: np.ndarray, box, out_size: int) -> np.ndarray:
+    """Inverse of :func:`crop_to_full`."""
+    x0, y0, x1, _ = box
+    scale = out_size / float(x1 - x0)
+    return (
+        np.asarray(points_full, dtype=np.float64) - np.array([x0, y0], dtype=np.float64)
+    ) * scale
+
+
+def crop_norm_to_full_norm(xy_crop_norm: np.ndarray, box, frame_shape: Tuple[int, int]):
+    """Map (..., 2) crop-normalised (0..1) coordinates to full-frame normalised coordinates."""
+    H, W = frame_shape
+    x0, y0, x1, y1 = box
+    p = np.asarray(xy_crop_norm, dtype=np.float64)
+    return np.stack([(x0 + p[..., 0] * (x1 - x0)) / W, (y0 + p[..., 1] * (y1 - y0)) / H], axis=-1)
+
+
+def full_norm_to_crop_norm(xy_full_norm: np.ndarray, box, frame_shape: Tuple[int, int]):
+    """Inverse of :func:`crop_norm_to_full_norm`."""
+    H, W = frame_shape
+    x0, y0, x1, y1 = box
+    p = np.asarray(xy_full_norm, dtype=np.float64)
+    return np.stack([(p[..., 0] * W - x0) / (x1 - x0), (p[..., 1] * H - y0) / (y1 - y0)], axis=-1)
+
+
+def oriented_box_extents(vertices: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Model-frame box (axis-aligned in the model frame): returns (centre (3,), dimensions (3,))."""
+    lo, hi = np.asarray(vertices).min(axis=0), np.asarray(vertices).max(axis=0)
+    return (lo + hi) / 2.0, hi - lo
+
+
+def mask_box_norm(mask: np.ndarray, label: int, min_pixels: int = 1) -> Optional[np.ndarray]:
+    """Tight box (x0, y0, x1, y1) of ``mask == label``, normalised to 0..1, or None if absent."""
+    m = mask == label
+    if m.sum() < min_pixels:
+        return None
+    ys, xs = np.flatnonzero(m.any(axis=1)), np.flatnonzero(m.any(axis=0))
+    H, W = mask.shape
+    return np.array([xs[0] / W, ys[0] / H, (xs[-1] + 1) / W, (ys[-1] + 1) / H])

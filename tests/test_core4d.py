@@ -1,0 +1,119 @@
+"""CORE4D helpers on synthetic data (no CORE4D files needed)."""
+
+import numpy as np
+import pytest
+
+from kinetic_augment.augmentations import core4d
+
+
+def _camera():
+    K = np.array([[900.0, 0, 960], [0, 900.0, 540], [0, 0, 1]])
+    R = np.array([[0, -1.0, 0], [0, 0, -1.0], [1.0, 0, 0]])
+    cam_to_world = np.eye(4)
+    cam_to_world[:3, :3] = R
+    cam_to_world[:3, 3] = [-2.0, 0.3, 1.2]
+    return K, np.linalg.inv(cam_to_world), cam_to_world
+
+
+def test_projection_round_trip():
+    K, w2c, c2w = _camera()
+    rng = np.random.default_rng(0)
+    cam_pts = np.column_stack(
+        [rng.uniform(-1, 1, 20), rng.uniform(-1, 1, 20), rng.uniform(2, 3, 20)]
+    )
+    world = cam_pts @ c2w[:3, :3].T + c2w[:3, 3]
+    uv, z = core4d.project(world, K, w2c)
+    np.testing.assert_allclose(z, cam_pts[:, 2], atol=1e-9)
+    back = np.column_stack([(uv - K[:2, 2]) / K[0, 0] * z[:, None], z])
+    np.testing.assert_allclose(back, cam_pts, atol=1e-9)
+    np.testing.assert_allclose(core4d.to_camera(world, w2c), cam_pts, atol=1e-9)
+
+
+def test_pa_mpjpe_recovers_similarity_and_root_relative_ignores_translation():
+    rng = np.random.default_rng(1)
+    gt = rng.normal(size=(3, 22, 3))
+    th = 0.7
+    R = np.array([[np.cos(th), -np.sin(th), 0], [np.sin(th), np.cos(th), 0], [0, 0, 1.0]])
+    pred = 1.3 * gt @ R.T + np.array([0.4, -0.2, 1.0])
+    assert core4d.pa_mpjpe(pred, gt).max() < 1e-6
+    assert core4d.mpjpe_root_relative(pred, gt).max() > 10.0  # rotation and scale remain
+    shifted = gt + np.array([5.0, 1.0, -2.0])
+    assert core4d.mpjpe_root_relative(shifted, gt).max() < 1e-6
+    bad = gt.copy()
+    bad[1, 0, 0] = np.nan
+    assert (
+        np.isnan(core4d.pa_mpjpe(bad, gt)[1]).all()
+        and np.isfinite(core4d.pa_mpjpe(bad, gt)[0]).all()
+    )
+
+
+def test_contact_distance_known_geometry_and_densify():
+    verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=float)
+    faces = np.array([[0, 1, 2]])
+    pts = core4d.densify_surface(verts, faces, spacing=0.01)
+    assert len(pts) > 3000
+    from scipy.spatial import cKDTree
+
+    tree = cKDTree(pts)
+    assert tree.query(np.array([[0.4, 0.4, 0.0]]))[0][0] < 0.01  # face interior is covered
+    hand = np.array([[0.3, 0.3, 0.05], [5.0, 5.0, 5.0]])
+    assert core4d.contact_distance(hand, pts) == pytest.approx(0.05, abs=0.01)
+    stack = np.stack([hand, hand + [0, 0, 1.0]])
+    got = core4d.contact_distance(stack, tree)
+    assert got.shape == (2,) and got[0] < got[1]
+    c = core4d.gt_contact(np.array([0.01, 0.02, 0.03, np.nan]), 0.02)
+    assert c.tolist() == [True, False, False, False]
+    assert core4d.gt_contact(np.array([0.04]), 0.05).tolist() == [True]
+
+
+def test_hand_vertex_ids_rule():
+    w = np.zeros((6, 55))
+    for v, j in enumerate([20, 25, 39, 21, 54, 15]):
+        w[v, j] = 1.0
+    w[2, 39], w[2, 3] = 0.4, 0.6  # largest weight is not a finger: excluded
+    ids = core4d.hand_vertex_ids(w)
+    assert ids["left"].tolist() == [0, 1] and ids["right"].tolist() == [3, 4]
+
+
+def test_crop_constant_size_inside_frame():
+    T, shape = 60, (1080, 1920)
+    t = np.arange(T)
+    centres = np.stack(
+        [100 + 25 * t, 540 + 200 * np.sin(t / 5.0)], axis=1
+    )  # runs off the right edge
+    centres[10] = np.nan
+    sizes = 300 + 50 * np.sin(t / 7.0)
+    boxes = core4d.crop_track(centres, sizes, shape)
+    side = boxes[:, 2] - boxes[:, 0]
+    assert (side == side[0]).all() and (boxes[:, 3] - boxes[:, 1] == side[0]).all()
+    assert boxes[:, 0].min() >= 0 and boxes[:, 1].min() >= 0
+    assert boxes[:, 2].max() <= 1920 and boxes[:, 3].max() <= 1080
+    assert side[0] == round(np.percentile(sizes, 95) * 1.25)
+    huge = core4d.crop_track(centres, sizes * 10, shape)
+    assert huge[0, 2] - huge[0, 0] == 1080
+
+
+def test_crop_to_full_mapping_round_trip():
+    box = np.array([400, 100, 900, 600])
+    pts = np.array([[10.0, 20.0], [511.0, 0.0]])
+    full = core4d.crop_to_full(pts, box, 512)
+    np.testing.assert_allclose(core4d.full_to_crop(full, box, 512), pts, atol=1e-9)
+    np.testing.assert_allclose(core4d.crop_to_full(np.array([0.0, 0.0]), box, 512), [400, 100])
+    norm = np.array([[0.25, 0.5], [1.0, 0.0]])
+    f = core4d.crop_norm_to_full_norm(norm, box, (1080, 1920))
+    assert f[0, 0] == pytest.approx((400 + 125) / 1920) and f[0, 1] == pytest.approx(350 / 1080)
+    np.testing.assert_allclose(core4d.full_norm_to_crop_norm(f, box, (1080, 1920)), norm, atol=1e-9)
+
+
+def test_obj_loader_extents_and_mask_box(tmp_path):
+    p = tmp_path / "box001_m.obj"
+    p.write_text("v 0 0 0\nv 2 0 0\nv 2 1 0\nv 0 1 0\nf 1/1/1 2/2/2 3/3/3 4/4/4\n")
+    v, f = core4d.load_obj(p)
+    assert v.shape == (4, 3) and f.tolist() == [[0, 1, 2], [0, 2, 3]]
+    c, dims = core4d.oriented_box_extents(v)
+    assert c.tolist() == [1.0, 0.5, 0.0] and dims.tolist() == [2.0, 1.0, 0.0]
+    m = np.zeros((100, 200), np.uint8)
+    m[10:30, 50:80] = 3
+    np.testing.assert_allclose(core4d.mask_box_norm(m, 3), [0.25, 0.1, 0.4, 0.3])
+    assert core4d.mask_box_norm(m, 2) is None
+    assert core4d.object_mesh_path("/r", "Box001").as_posix() == "/r/object_models/box/box001_m.obj"
