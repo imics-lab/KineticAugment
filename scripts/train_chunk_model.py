@@ -21,17 +21,31 @@ Design: docs/superpowers/specs/2026-11-30-improved-generator-checker-corrector-d
 Usage:
     python scripts/train_chunk_model.py
     python scripts/train_chunk_model.py --steps 50 --out /tmp/chunk_smoke.pt
+    python scripts/train_chunk_model.py --threads 2   # allow more CPU threads (default 1)
 """
 
 import argparse
 import csv
 import json
+import os
 import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
 
-import numpy as np
+# Cap the CPU thread pools before numpy and torch start them (numpy here uses OpenBLAS, which
+# ignores OMP_NUM_THREADS). Default one thread each, to keep the laptop cool; set a variable in the
+# environment to override it. --threads sets torch's own pools.
+for _var in (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+):
+    os.environ.setdefault(_var, "1")
+
+import numpy as np  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -86,9 +100,18 @@ def main(argv=None) -> None:
     ap.add_argument("--patience", type=int, default=6, help="evaluations without improvement")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default=None, help="default: mps if available, else cpu")
+    ap.add_argument(
+        "--threads", type=int, default=1, help="torch CPU threads (intra- and inter-op)"
+    )
     args = ap.parse_args(argv)
 
     import torch
+
+    torch.set_num_threads(args.threads)
+    try:
+        torch.set_num_interop_threads(args.threads)
+    except RuntimeError:  # already set in this process (e.g. a second main() call in tests)
+        pass
 
     from kinetic_augment.body_model.hand_observations import load_hand_clip
     from kinetic_augment.generation.checks import load_limits

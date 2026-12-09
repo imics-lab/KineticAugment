@@ -115,3 +115,8 @@ def test_train_defaults_keep_x0_and_mse(tmp_path):
     assert bundle.config.prediction == "x0" and bundle.config.relative is False
     log = __import__("json").loads((out.parent / "chunk_train_log.json").read_text())
     assert "energy" not in log["curve"][0]
+
+
+def test_train_threads_flag_caps_torch_threads(tmp_path):
+    run_train(tmp_path, ["--steps", "2", "--eval-every", "2", "--threads", "1"])
+    assert torch.get_num_threads() == 1
