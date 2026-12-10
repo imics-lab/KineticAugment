@@ -439,3 +439,107 @@ def rotation_aligned_mpjpe(pred: np.ndarray, gt: np.ndarray):
         err[t] = np.linalg.norm(p[t] @ rot.T - g[t], axis=-1) * 1000.0
         ang[t] = np.degrees(np.arccos(np.clip((np.trace(rot) - 1.0) / 2.0, -1.0, 1.0)))
     return err, ang
+
+
+# --------------------------------------------------------------------------------------------
+# Object localisation scores against GT masks (Task 3)
+# --------------------------------------------------------------------------------------------
+VISIBLE_MIN_PIXELS = 500  # a GT object is "visible" above this many pixels at 1080p
+IOU_WORKS, IOU_FAILS, RECALL_WORKS, RECALL_FAILS = 0.5, 0.3, 0.6, 0.3
+
+
+def union_box(boxes) -> Optional[np.ndarray]:
+    """Enclosing box (x0, y0, x1, y1) of the rows of ``boxes`` that are finite, or None."""
+    b = np.asarray(boxes, dtype=np.float64).reshape(-1, 4)
+    b = b[np.isfinite(b).all(axis=1)]
+    if not len(b):
+        return None
+    return np.array([b[:, 0].min(), b[:, 1].min(), b[:, 2].max(), b[:, 3].max()])
+
+
+def mask_iou(a: np.ndarray, b: np.ndarray) -> float:
+    """Intersection over union of two boolean masks (0.0 when both are empty)."""
+    a, b = np.asarray(a, bool), np.asarray(b, bool)
+    union = int((a | b).sum())
+    return float((a & b).sum() / union) if union else 0.0
+
+
+def mask_body_fraction(mask: np.ndarray, body: np.ndarray) -> Optional[float]:
+    """Fraction of ``mask`` pixels that lie on ``body`` pixels; None for an empty mask."""
+    m = np.asarray(mask, bool)
+    n = int(m.sum())
+    return float((m & np.asarray(body, bool)).sum() / n) if n else None
+
+
+def pearson(x, y) -> Optional[float]:
+    """Pearson correlation over the finite pairs, None with fewer than 3 pairs or no variance."""
+    x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if ok.sum() < 3 or np.ptp(x[ok]) == 0 or np.ptp(y[ok]) == 0:
+        return None
+    return float(np.corrcoef(x[ok], y[ok])[0, 1])
+
+
+def spearman(x, y) -> Optional[float]:
+    """Spearman rank correlation (average ranks for ties) over the finite pairs."""
+    x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if ok.sum() < 3:
+        return None
+
+    def rank(v):
+        order = np.argsort(v, kind="mergesort")
+        r = np.empty(len(v))
+        r[order] = np.arange(len(v), dtype=np.float64)
+        for val in np.unique(v):
+            same = v == val
+            r[same] = r[same].mean()
+        return r
+
+    return pearson(rank(x[ok]), rank(y[ok]))
+
+
+def localisation_summary(iou, has_output, visible) -> dict:
+    """
+    Per-frame localisation scores of one method.
+
+    Args:
+        iou: (N,) IoU with the GT object (NaN where the method has no output or GT is invisible).
+        has_output: (N,) the method produced a box or mask on that frame.
+        visible: (N,) the GT object has more than ``VISIBLE_MIN_PIXELS`` pixels.
+
+    Returns a dict: ``median_iou`` and ``frac_iou_ge_05`` over visible frames with an output,
+    ``median_iou_all`` and ``frac_iou_ge_05_all`` over all visible frames (a missing output counts
+    as IoU 0), ``recall`` (visible frames with an output / visible frames), ``false_output_rate``
+    (invisible frames with an output / invisible frames), and the frame counts.
+    """
+    iou = np.asarray(iou, dtype=np.float64)
+    out = np.asarray(has_output, bool)
+    vis = np.asarray(visible, bool)
+    located = vis & out & np.isfinite(iou)
+    all_iou = np.where(located, iou, 0.0)[vis]
+    n_vis, n_inv = int(vis.sum()), int((~vis).sum())
+    return {
+        "frames": int(len(vis)),
+        "visible_frames": n_vis,
+        "invisible_frames": n_inv,
+        "located_frames": int(located.sum()),
+        "median_iou": float(np.median(iou[located])) if located.any() else None,
+        "frac_iou_ge_05": float((iou[located] >= 0.5).mean()) if located.any() else None,
+        "median_iou_all": float(np.median(all_iou)) if n_vis else None,
+        "frac_iou_ge_05_all": float((all_iou >= 0.5).mean()) if n_vis else None,
+        "recall": float((vis & out).sum() / n_vis) if n_vis else None,
+        "false_output_rate": float((~vis & out).sum() / n_inv) if n_inv else None,
+        "false_output_frames": int((~vis & out).sum()),
+    }
+
+
+def object_verdict(median_iou: Optional[float], recall: Optional[float]) -> str:
+    """``works``: median IoU >= 0.5 and recall >= 0.6; ``fails``: median IoU < 0.3 or recall < 0.3."""
+    if median_iou is None or recall is None:
+        return "fails" if recall is not None and recall < RECALL_FAILS else "needs owner review"
+    if median_iou < IOU_FAILS or recall < RECALL_FAILS:
+        return "fails"
+    if median_iou >= IOU_WORKS and recall >= RECALL_WORKS:
+        return "works"
+    return "needs owner review"

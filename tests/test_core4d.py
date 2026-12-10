@@ -255,3 +255,52 @@ def test_rotation_aligned_mpjpe_removes_rotation_only():
     bad[1, 4] = np.nan
     e2, a2 = core4d.rotation_aligned_mpjpe(bad, gt)
     assert np.isnan(e2[1]).all() and np.isnan(a2[1]) and np.isfinite(e2[0]).all()
+
+
+def test_union_box_and_mask_helpers():
+    assert core4d.union_box([[np.nan] * 4, [np.nan] * 4]) is None
+    np.testing.assert_allclose(
+        core4d.union_box([[0, 1, 2, 3], [np.nan] * 4, [1, 0, 4, 2]]), [0, 0, 4, 3]
+    )
+    a = np.zeros((4, 4), bool)
+    b = np.zeros((4, 4), bool)
+    a[:2, :2] = True
+    b[:2, 1:3] = True
+    assert core4d.mask_iou(a, b) == pytest.approx(2 / 6)
+    assert core4d.mask_iou(np.zeros((2, 2), bool), np.zeros((2, 2), bool)) == 0.0
+    assert core4d.mask_body_fraction(a, b) == pytest.approx(0.5)
+    assert core4d.mask_body_fraction(np.zeros((2, 2), bool), b[:2, :2]) is None
+
+
+def test_correlations():
+    x = np.arange(10.0)
+    assert core4d.pearson(x, 2 * x + 1) == pytest.approx(1.0)
+    assert core4d.pearson(x, x**3) < 1.0 and core4d.spearman(x, x**3) == pytest.approx(1.0)
+    assert core4d.pearson(x, np.ones(10)) is None
+    assert core4d.pearson(x[:2], x[:2]) is None
+    y = x.copy()
+    y[3] = np.nan  # non-finite pairs are dropped
+    assert core4d.pearson(x, y) == pytest.approx(1.0)
+    ties = core4d.spearman([1, 1, 2, 3], [1, 1, 2, 3])
+    assert ties == pytest.approx(1.0)
+
+
+def test_localisation_summary_and_verdict():
+    iou = np.array([0.8, 0.6, np.nan, 0.2, np.nan, 0.9])
+    out = np.array([True, True, False, True, True, True])
+    vis = np.array([True, True, True, True, False, False])
+    s = core4d.localisation_summary(iou, out, vis)
+    assert s["visible_frames"] == 4 and s["invisible_frames"] == 2
+    assert s["recall"] == pytest.approx(3 / 4)
+    assert s["false_output_rate"] == pytest.approx(1.0) and s["false_output_frames"] == 2
+    assert s["median_iou"] == pytest.approx(0.6) and s["frac_iou_ge_05"] == pytest.approx(2 / 3)
+    assert s["median_iou_all"] == pytest.approx(0.4)  # 0.8, 0.6, 0 (missing), 0.2
+    assert s["frac_iou_ge_05_all"] == pytest.approx(0.5)
+    empty = core4d.localisation_summary([np.nan], [False], [False])
+    assert empty["recall"] is None and empty["median_iou"] is None
+    assert core4d.object_verdict(0.5, 0.6) == "works"
+    assert core4d.object_verdict(0.49, 0.9) == "needs owner review"
+    assert core4d.object_verdict(0.29, 0.9) == "fails"
+    assert core4d.object_verdict(0.8, 0.29) == "fails"
+    assert core4d.object_verdict(None, 0.0) == "fails"
+    assert core4d.object_verdict(None, 0.5) == "needs owner review"

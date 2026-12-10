@@ -60,10 +60,13 @@ def person_crop(pose_xy, vis, width, height, pad=CROP_PAD, min_side=CROP_MIN):
     return left, top, side
 
 
-def box_to_frame(box, crop, width, height):
-    """Map a box (x, y, w, h) in crop pixels to normalised full-frame [x0, y0, x1, y1]."""
+def box_to_frame(box, crop, width, height, scale=1.0):
+    """Map a box (x, y, w, h) in crop pixels to normalised full-frame [x0, y0, x1, y1].
+
+    ``scale`` is full-frame pixels per crop-image pixel (1.0 when the image is the crop itself).
+    """
     left, top = (crop[0], crop[1]) if crop else (0, 0)
-    x, y, w, h = box
+    x, y, w, h = (v * scale for v in box)
     return [(left + x) / width, (top + y) / height, (left + x + w) / width, (top + y + h) / height]
 
 
@@ -116,15 +119,18 @@ def build_predictor(weights, hand=0.7, first=0.5, second=0.3, hand_rela=0.3, obj
     return demo, DefaultPredictor(cfg)
 
 
-def _box(b, crop, width, height):
+def _box(b, crop, width, height, scale=1.0):
     x0, y0, x1, y1 = (float(v) for v in b)
-    return [round(v, 4) for v in box_to_frame((x0, y0, x1 - x0, y1 - y0), crop, width, height)]
+    return [
+        round(v, 4)
+        for v in box_to_frame((x0, y0, x1 - x0, y1 - y0), crop, width, height, scale)
+    ]
 
 
-def hand_record(h, crop, width, height):
+def hand_record(h, crop, width, height, scale=1.0):
     """One Hands23 `Hands` object -> JSON-ready dict in full-frame normalised coordinates."""
     rec = {
-        "box": _box(h.hand_bbox, crop, width, height),
+        "box": _box(h.hand_bbox, crop, width, height, scale),
         "side": "right" if h.hand_side == "right_hand" else "left",
         "score": round(float(h.pred_score), 3),
         "contact": h.contactState,
@@ -136,11 +142,11 @@ def hand_record(h, crop, width, height):
         "second_score": None,
     }
     if h.has_first:
-        rec["obj_box"] = _box(h.obj_bbox, crop, width, height)
+        rec["obj_box"] = _box(h.obj_bbox, crop, width, height, scale)
         rec["obj_score"] = round(float(h.obj_pred_score), 3)
         rec["touch"] = h.obj_touch.replace("_,_", " ")
     if h.has_second:
-        rec["second_box"] = _box(h.second_obj_bbox, crop, width, height)
+        rec["second_box"] = _box(h.second_obj_bbox, crop, width, height, scale)
         rec["second_score"] = round(float(h.sec_obj_pred_score), 3)
     return rec
 
