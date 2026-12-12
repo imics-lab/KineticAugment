@@ -16,6 +16,8 @@
 | `GLOSSARY.md` | Defines terminology used throughout the framework documentation |
 | `Generation_Loop_Phase1.md` | Phase 1 results for the generate–check–fix loop: calibration false-positive rate, stand-in recall and repair numbers, targets met, findings and next steps |
 | `Generation_Loop_Phase2b.md` | Phase 2b results: checker v2 calibration (held-out false-positive rate), skeleton-constrained chunk model vs first model, fixers A/A+/B/C comparison, targets and findings |
+| `Generation_How_It_Works.md` | Plain-language guide to the chunk diffusion sign generator: data, bone-direction representation, model, diffusion theory (x0 vs v-prediction, relative targets), training, sampling, check-fix loop, known problems and ideas |
+| `Generation_Chunk_Retrain.md` | Chunk model retrain results: v-prediction and relative-target ablation, evaluation table, investigation of hand shake (sampler noise), both-hands raising (training data) and gloss use |
 | `Mirror_Unsafe_Signs.md` | Which signs cannot be mirrored (absolute-direction glosses, HEART by caution), the blacklist, and a check of our 334 clips (all 39 glosses safe) |
 | `Week4_Decisions_and_Questions.md` | Brief week-4 decisions and open questions for the advisor (2026-11-11) |
 | `Week5_Face_Finger_Augmentations.md` | Week-5 review of the face and finger augmentations: inventory, measured behaviour on 19 clips, fixes and candidate additions |
