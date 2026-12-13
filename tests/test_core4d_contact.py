@@ -66,3 +66,70 @@ def test_verdict_rule():
     assert cc.verdict(0.75, 0.40) == "needs owner review"
     assert cc.verdict(0.39, 0.9) == "fails"
     assert cc.verdict(float("nan"), float("nan")) == "fails"
+
+
+def _script():
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "scripts" / "core4d"
+    sys.path.insert(0, str(root.parent / "adl_objects"))
+    spec = importlib.util.spec_from_file_location(
+        "core4d_contact_methods", root / "contact_methods.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception as exc:  # optional heavy imports (cv2, models) missing
+        pytest.skip(f"script not importable: {exc}")
+    return mod
+
+
+def _cache_item(gt, T):
+    return {
+        "fps": np.array(30.0),
+        "wrist_world": np.zeros((T, 2, 3)),
+        "nose": np.zeros((T, 3)),
+        "flagged": np.zeros(T, bool),
+        "gt_flags": gt,
+    }
+
+
+def test_like_for_like_windows_same_construction_for_gt_and_method():
+    mod = _script()
+    T = 60
+    flags = np.zeros((T, 2), bool)
+    flags[10:30, 0] = True
+    flags[40:42, 0] = True  # a 2-frame flicker: below the 3-frame opening rule, dropped
+    d = _cache_item(flags, T)
+    pred = lambda d: mod.like_for_like_flags(d, flags)
+    gt = lambda d: mod.like_for_like_flags(d, d["gt_flags"])
+    out = mod.window_scores([d], pred, gt)
+    assert out["gt_windows"] == out["method_windows"] == out["matched"] == 1
+    assert out["onset_error_frames"]["median"] == 0 and out["offset_error_frames"]["median"] == 0
+    assert out["matched_iou"]["mean"] == 1.0
+
+
+def test_like_for_like_keeps_real_timing_offset_unpadded():
+    mod = _script()
+    T = 80
+    gt = np.zeros((T, 2), bool)
+    gt[30:50, 1] = True
+    pred = np.zeros((T, 2), bool)
+    pred[35:55, 1] = True  # method is genuinely 5 frames late
+    d = _cache_item(gt, T)
+    out = mod.window_scores(
+        [d], lambda d: mod.like_for_like_flags(d, pred), lambda d: mod.like_for_like_flags(d, gt)
+    )
+    assert out["onset_error_frames"]["median"] == 5 and out["offset_error_frames"]["median"] == 5
+    raw = mod.window_scores([d], lambda d: pred, lambda d: d["gt_flags"])
+    assert raw["onset_error_frames"]["median"] == 5
+
+
+def test_low_kappa_warning():
+    assert cc.low_kappa_warning(0.51, 0.22)
+    assert cc.low_kappa_warning(0.5, float("nan"))
+    assert not cc.low_kappa_warning(0.75, 0.55)  # works
+    assert not cc.low_kappa_warning(0.6, 0.55)  # review but kappa >= 0.5
+    assert not cc.low_kappa_warning(0.3, 0.1)  # fails, not review

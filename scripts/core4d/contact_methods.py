@@ -21,10 +21,12 @@ same in both.
 
 GT: the target person's hand (left, right) within ``GT_THR`` (2 cm) of the GT object surface
 (``core4d.gt_contact`` on ``contact_dist``, the Task 3 / Task 4 definition). Frames flagged
-wrong-person (Task 2) are excluded from every score and from window matching. A GT window is a run
-of the GT flags after the same ``contact.py`` hysteresis the methods use (``make_windows``); each
-method's windows are the runs of its post-hysteresis flags. Windows more than half on flagged
-frames are dropped (both sides) before matching (greedy, temporal IoU >= 0.3, one to one).
+wrong-person (Task 2) are excluded from every score and from window matching. Windows are built three
+ways: ``like_for_like`` (GT flags and each method's raw flags both through ``make_windows``),
+``raw_runs`` (runs of the raw flags, both sides) and ``native_hysteresis`` (C1 / C1-any use the
+``contact.py`` track windows, which bridge Hands23 unknown gaps and pad the windows, so their timing
+is not comparable to GT). Windows more than half on flagged frames are dropped (both sides) before
+matching (greedy, temporal IoU >= 0.3, one to one).
 
 Scores are pooled over views and both hands (micro: counts summed, then P, R, F1, kappa). Raw
 per-frame flags are the primary; post-hysteresis flags are also reported. Verdict:
@@ -182,7 +184,18 @@ def run_view(root, view, skeleton, vids, o3mod):
 
 # ---------------------------------------------------------------- pooling
 def load_view(exp, vid):
-    return dict(np.load(exp / "contact" / f"{vid}_contact.npz"))
+    d = dict(np.load(exp / "contact" / f"{vid}_contact.npz"))
+    fit = np.load(exp / "body" / f"{vid}_full.npz")  # wrist / nose for the like-for-like windows
+    d["wrist_world"] = np.asarray(fit["pose_world"][:, list(cm.POSE_WRISTS)], float)
+    d["nose"] = np.asarray(fit["pose_world"][:, 0], float)
+    return d
+
+
+def like_for_like_flags(d, flags):
+    """(T, 2) flags after ``make_windows`` (contact.py hysteresis), the same call for GT and methods."""
+    T, fps = len(flags), float(d["fps"])
+    wins = cm.make_windows(np.asarray(flags, bool), d["wrist_world"], d["nose"], fps)
+    return np.stack([ob.windows_to_flags(wins, h, T) for h in cm.HANDS], 1)
 
 
 def flag(d, var, kind, m):
@@ -217,12 +230,14 @@ def stat_block(x):
     }
 
 
-def window_scores(cache, var, m):
+def window_scores(cache, pred_fn, gt_fn):
+    """Window match scores; ``pred_fn(d)`` and ``gt_fn(d)`` give (T, 2) flags whose runs are windows."""
     pairs, n_gt, n_pred, missed, false = [], 0, 0, 0, 0
     for d in cache:
+        pf, gf = pred_fn(d), gt_fn(d)
         for s in (0, 1):
-            gw = drop_flagged_windows(cc.flag_runs(d["gt_h"][:, s]), d["flagged"])
-            pw = drop_flagged_windows(cc.flag_runs(flag(d, var, "hyst", m)[:, s]), d["flagged"])
+            gw = drop_flagged_windows(cc.flag_runs(gf[:, s]), d["flagged"])
+            pw = drop_flagged_windows(cc.flag_runs(pf[:, s]), d["flagged"])
             r = cc.match_windows(pw, gw)
             pairs += r["pairs"]
             n_gt += len(gw)
@@ -253,6 +268,22 @@ def window_scores(cache, var, m):
     }
 
 
+def all_window_scores(cache, var, m):
+    """Three window constructions. like_for_like is the one to compare methods and GT on."""
+    gt_raw = lambda d: core4d.gt_contact(d["gt_dist"], GT_THR)
+    return {
+        "like_for_like": window_scores(
+            cache,
+            lambda d: like_for_like_flags(d, flag(d, var, "raw", m)),
+            lambda d: like_for_like_flags(d, gt_raw(d)),
+        ),
+        "raw_runs": window_scores(cache, lambda d: flag(d, var, "raw", m), gt_raw),
+        "native_hysteresis": window_scores(
+            cache, lambda d: flag(d, var, "hyst", m), lambda d: d["gt_h"]
+        ),
+    }
+
+
 def method_block(cache, var, m):
     truth = lambda d: core4d.gt_contact(d["gt_dist"], GT_THR)
     raw_c, raw_s = pooled_scores(cache, lambda d: flag(d, var, "raw", m), truth)
@@ -269,14 +300,22 @@ def method_block(cache, var, m):
     pv = np.array(per_view, float)
     hys_iou = hys_c["tp"] / max(hys_c["tp"] + hys_c["fp"] + hys_c["fn"], 1)
     return {
-        "raw": {"counts": raw_c, **raw_s, "verdict": cc.verdict(raw_s["f1"], raw_s["kappa"])},
+        "raw": {
+            "counts": raw_c,
+            **raw_s,
+            "verdict": cc.verdict(raw_s["f1"], raw_s["kappa"]),
+            "low_kappa_warning": cc.low_kappa_warning(raw_s["f1"], raw_s["kappa"]),
+        },
         "hysteresis": {
             "counts": hys_c,
             **hys_s,
             "frame_iou_vs_gt_hysteresis": hys_iou,
             "verdict": cc.verdict(hys_s["f1"], hys_s["kappa"]),
+            "low_kappa_warning": cc.low_kappa_warning(hys_s["f1"], hys_s["kappa"]),
+            "note": "native contact.py windows for C1 and C1-any (bridge Hands23 unknown gaps, up to 15"
+            " frames) against GT windows without unknowns: not like-for-like, see windows.like_for_like",
         },
-        "windows": window_scores(cache, var, m),
+        "windows": all_window_scores(cache, var, m),
         "per_view_f1": {
             "n_defined": int(np.isfinite(pv).sum()),
             "median": float(np.nanmedian(pv)) if np.isfinite(pv).any() else None,
@@ -394,9 +433,13 @@ def pool(root, views):
         "gt_positive_rate": float(gt_rate),
         "verdict_rule": "works: F1 >= 0.7 and kappa >= 0.5; fails: F1 < 0.4; else needs owner review"
         " (pooled over views and both hands, raw per-frame flags)",
-        "window_rule": "GT windows = runs of GT flags after contact.py hysteresis; method windows ="
-        " runs of its post-hysteresis flags; greedy one-to-one match at IoU >= 0.3; windows over 50%"
-        " on wrong-person frames dropped; errors are method minus GT in frames",
+        "window_rule": "windows.like_for_like (use this): GT flags and each method's RAW flags both go"
+        " through cm.make_windows (contact.py hysteresis, no unknown frames); windows.raw_runs: runs of"
+        " the raw flags, no hysteresis, for both; windows.native_hysteresis: C1 and C1-any use the"
+        " contact.py windows of the Hands23 track, which bridge unknown gaps (up to 15 frames) and pad"
+        " the windows relative to GT, so its onset/offset errors are NOT a timing result. Greedy"
+        " one-to-one match at IoU >= 0.3; windows over 50% on wrong-person frames dropped; errors are"
+        " method minus GT in frames",
         "definitions": {k: v for k, v in _definitions().items()},
         "variants": {},
     }
@@ -407,6 +450,16 @@ def pool(root, views):
             "gt_threshold_sweep": {m: gt_sweep(cache, var, m) for m in METHODS},
             "c3_threshold_sweep": c3_sweep(cache, var),
         }
+    metrics["low_kappa_warnings"] = [
+        {"variant": var, "method": m, "kappa": blk["raw"]["kappa"], "f1": blk["raw"]["f1"]}
+        for var in VARIANTS
+        for m, blk in metrics["variants"][var]["methods"].items()
+        if blk["raw"]["low_kappa_warning"]
+    ]
+    metrics["low_kappa_warning_rule"] = (
+        "verdict is needs owner review from F1 alone but kappa < 0.5; thresholds are unchanged"
+    )
+    metrics["hand_side_check"] = hand_side_check(ids, cache)
     metrics["hands23_classes"] = hands23_confusion(cache)
     # the two variants share C1 and C1-any: they must score identically
     metrics["variants_c1_identical"] = bool(
@@ -415,6 +468,39 @@ def pool(root, views):
     )
     (exp / "contact" / "metrics.json").write_text(json.dumps(clean(metrics), indent=2))
     return ids, cache
+
+
+def hand_side_check(ids, cache, var="o4fb", m="C1"):
+    """Per view kappa of a method with the GT hands as is vs left/right swapped (side-bug probe)."""
+
+    def counts(d, swap):
+        g = core4d.gt_contact(d["gt_dist"], GT_THR)
+        g = g[:, ::-1] if swap else g
+        return cc.add_counts(
+            *[cc.confusion(flag(d, var, "raw", m)[:, s], g[:, s], ~d["flagged"]) for s in (0, 1)]
+        )
+
+    rows = {}
+    for vid, d in zip(ids, cache):
+        a, b = cc.scores(counts(d, False))["kappa"], cc.scores(counts(d, True))["kappa"]
+        rows[vid] = {"kappa": a, "kappa_gt_swapped": b}
+    better = [
+        v
+        for v, r in rows.items()
+        if np.isfinite(r["kappa_gt_swapped"])
+        and (not np.isfinite(r["kappa"]) or r["kappa_gt_swapped"] > r["kappa"] + 0.1)
+    ]
+    pooled = lambda swap, skip=(): cc.scores(
+        cc.add_counts(*[counts(d, swap) for v, d in zip(ids, cache) if v not in skip])
+    )["kappa"]
+    return {
+        "method": f"{m} raw, {var}",
+        "per_view": rows,
+        "views_better_swapped_by_0.1": better,
+        "pooled_kappa": pooled(False),
+        "pooled_kappa_gt_swapped": pooled(True),
+        "pooled_kappa_without_those_views": pooled(False, better),
+    }
 
 
 def _definitions():

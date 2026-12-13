@@ -113,3 +113,13 @@ def verdict(f1: float, kappa: float) -> str:
     if f1 >= 0.7 and np.isfinite(kappa) and kappa >= 0.5:
         return "works"
     return "needs owner review"
+
+
+LOW_KAPPA = 0.5
+
+
+def low_kappa_warning(f1: float, kappa: float) -> bool:
+    """True when the F1 rule says "needs owner review" but kappa is below 0.5 (or undefined)."""
+    if verdict(f1, kappa) != "needs owner review":
+        return False
+    return not (np.isfinite(kappa) and kappa >= LOW_KAPPA)
