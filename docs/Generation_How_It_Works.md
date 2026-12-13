@@ -258,12 +258,18 @@ From the investigation in [`Generation_Chunk_Retrain.md`](Generation_Chunk_Retra
    the left hand, but it does not bring the right hand to the face. Its mean error is the worst of
    the four because it drifts away from the real path.
 
+**Update, same day:** two sampling options now exist (`noise_scale`, `persistent_noise`; results in
+[`Generation_Chunk_Retrain.md`](Generation_Chunk_Retrain.md) §5). Lowering the noise removes the
+shake but also the variety. Reusing one noise pattern per seed every frame removes the shake and
+keeps (doubles) the variety, but freezes each seed's hand in one distorted shape.
+
 ## 10. Ideas worth trying
 
 Each line is a direction, not a decision.
 
-- **Lower sampling temperature**: scale the sampler's per-step noise (0.5 halves the v-only jitter)
-  or use deterministic DDIM steps, keeping variety from the starting noise only. Cheapest test.
+- **Slowly varying noise**: between fresh noise every frame (shake) and one fixed pattern
+  (frozen hand), blend the pattern with a little fresh noise each frame so variation drifts
+  smoothly.
 - **Store hands as hand shapes, not 20 free bones**: a few PCA or MANO pose components per hand, so
   the fingers can only move together in ways real hands do. Directly targets problem 1.
 - **More data per sign**: more WLASL clips and signers, or the other sign datasets; 3 clips per sign

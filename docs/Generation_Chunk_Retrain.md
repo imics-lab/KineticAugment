@@ -21,6 +21,11 @@ demo videos `data/generation_cache/demo/bed_05636_*.mp4`.
   original `chunk_model.pt` stays the default. Nothing here replaces it yet.
 - Training data is the deeper limit: 132 clips for 39 signs, a median of 3 per sign. Two of the 3
   "bed" training clips raise the left hand, which is why generated "bed" raises both.
+- **Follow-up (§5): the shake is fixed at sampling time.** Turning the sampler noise down trades
+  shake for variety. Reusing one noise pattern per seed every frame (`persistent_noise`) removes
+  the shake and doubles seed-to-seed variety; with it `v2_mse` passes the spread and path criteria
+  on both clip sets. Fingers then move too little (3 to 6 °/frame against 11 to 13 real), and the
+  first-frame jump still fails.
 
 ## 1. Runs
 
@@ -153,13 +158,66 @@ much of it and fixer A+ would clamp it. That treats the symptom frame by frame; 
 sampler noise removes it at the source for free. The wrong-hand problem of §3.2 is a possible pose,
 so no joint-limit check will catch it.
 
-## 5. Open items
+## 5. Follow-up: sampler noise options
 
-- Sampler noise scale as an option of `sample_chunk` and the generator (the test above patched the
-  sampler; the repo has no such option yet), then re-evaluate v only at 0.3 to 0.5. Check that seed
-  spread survives.
-- A spread test that looks at how numbers vary together (for example the frame-to-frame finger
-  turn of samples against real clips), so a shaking model cannot pass.
+Two sampling options, both off by default (`sample_chunk`, `ChunkDiffusionGenerator`,
+`scripts/eval_chunk_model.py`):
+
+- `noise_scale` (`--noise-scale`): multiplies the fresh noise added at each of the 50 reverse
+  steps. 1 is standard; 0 keeps only the starting noise.
+- `persistent_noise` (`--persistent-noise`): the generator's first draw at each frame reuses one
+  noise pattern per seed instead of a new one, so a seed's variation stays put from frame to frame.
+  Re-draws of the same frame (fixer B) take the seed's next pattern, so they still differ.
+
+The eval also reports **finger turn**: the mean angle a hand bone turns per frame, generated against
+real (`chunk_eval.finger_turn`). It is reported only; the pass rules are unchanged. Real values
+on these sets (11.4 val, 12.7 held out) are higher than on the "bed" clip (6.8) and include
+MediaPipe's own tracking jitter.
+
+### 5.1 Noise scale alone: shake against variety
+
+v only, fresh noise each frame (val / held out):
+
+| Noise scale | Path ratio | Finger turn °/frame | Seed spread | Spread/error | Energy |
+|---|---|---|---|---|---|
+| 1.0 | 3.90 / 5.08 | 48.5 / 50.5 | 0.070 / 0.053 | 1.29 / 1.06 | **9.6 / 12.8** |
+| 0.5 | 2.05 / 2.92 | 23.2 / 26.9 | 0.044 / 0.032 | 0.67 / 0.53 | 10.7 / 15.0 |
+| 0.3 | 1.47 / 2.28 | 14.3 / 18.0 | 0.031 / 0.020 | 0.40 / 0.32 | 11.9 / 16.6 |
+| 0.0 | **0.91** / 1.69 | 4.1 / 8.2 | 0.0001 / 0.0001 | 0.00 / 0.00 | 14.4 / 19.5 |
+
+Lowering the noise removes the shake and the variety together: at 0 every seed gives the same
+motion (the starting noise is washed out by the 50 steps). No setting gives both. Mean error barely
+moves (14.3 to 15.1 val).
+
+### 5.2 Persistent noise: shake gone, variety kept
+
+| Model, noise | Path ratio | Finger turn °/frame | Seed spread | Jump | Passes |
+|---|---|---|---|---|---|
+| v only, 1.0, fresh (reference) | 3.90 / 5.08 | 48.5 / 50.5 | 0.070 / 0.053 | 10.8 / 6.0 | 1 / 1 |
+| v only, 1.0, persistent | **0.68** / 1.34 | 2.9 / 6.7 | **0.147 / 0.101** | 11.9 / 6.6 | 1 / 1 |
+| v only, 0.5, persistent | **0.81** / 1.57 | 3.7 / 7.5 | 0.113 / 0.069 | 9.7 / 6.0 | 2 / 1 |
+| v2_mse, 1.0, persistent | **0.85 / 1.08** | 3.0 / 6.1 | **0.256 / 0.140** | 6.5 / 1.7 | **2 / 2** |
+| v2_mse, 0.5, persistent | 0.75 / **0.88** | 3.3 / 6.1 | 0.149 / 0.087 | 5.7 / 1.3 | 1 / 2 |
+
+Spread/error, mean error and energy are per-chunk scores and do not change with persistent noise
+(it only affects free runs). Reading:
+
+- The shake is gone: wrist paths are now near real length.
+- Seeds differ more than with fresh noise, about twice as much: a fixed pattern pushes a whole run
+  one way, where fresh patterns averaged out over frames.
+- **`v2_mse` with persistent noise at 1.0 is the first configuration to pass spread and path on both
+  clip sets.** It still has twice the original's mean error, and the jump still fails.
+- The fingers now move too little (3 to 7 °/frame against 11 to 13 real), and on "bed" each seed's
+  hand holds one crumpled shape (`data/generation_cache/demo/bed_05636_v_only_persist.mp4`): the
+  fixed noise pattern is baked into the hand. In that video seed 22 brings the right hand up toward
+  the face late in the sign, as the real signer does; seed 11 keeps it at the chest. Both still
+  raise the left hand.
+
+## 6. Open items
+
+- Hands: persistent noise freezes a distorted hand shape. A hand-shape representation (a few PCA or
+  MANO components per hand) or slowly varying noise (blend the pattern with fresh noise each
+  frame) are the next things to try.
 - Checker flag rate on the new models needs the SMPL-X loop (plan Task 4 Step 6). Before it:
   `scripts/run_fixer_comparison.py` still calibrates plausibility on unmirrored clips, and saved
   outputs do not record mirroring.
