@@ -2,7 +2,7 @@
 
 CORE4D ground-truth validation of the ETRI object, contact and body methods. Run from the repo root with
 `PYTHONPATH=src .venv/bin/python` (scripts that need SAM 2 or Depth Anything use `.venv-objects`). Outputs go
-under `data/core4d/experiments/` and are never committed.
+under `data/core4d/experiments/` and are never committed. Results and verdicts: `docs/CORE4D_Ground_Truth_Validation.md`.
 
 | File | Description |
 |---|---|

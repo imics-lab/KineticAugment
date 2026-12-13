@@ -13,6 +13,7 @@
 | `Augmentation_Validation_Proposal.md` | Claude-reviewed design for raw MediaPipe validation: missingness, per-part coverage, mathematical tests, compatibility inventory, and implementation gates |
 | `Augmentation_Grounding.md` | Research-grounded catalogue of meaning-preserving augmentations (tiers, invariant checks, ASL-LEX gating), the augmentation trials (2026-10-11, Tier 1 rework 2026-10-29), and recommended ranges from the 2026-11-02 tolerance report |
 | `augmentation-evidence/` | Source-level evidence notes behind `Augmentation_Grounding.md` (sign linguistics, SLR augmentation literature) and the tolerance report with its notes, each claim with URL and verification label |
+| `CORE4D_Ground_Truth_Validation.md` | The ETRI object, contact and body methods scored against CORE4D ground truth (31 views, 16 sequences): alignment check, per-experiment numbers and verdicts, what changes for the ETRI verdicts, and the recommended method stack |
 | `ETRI_Full_Body_Round_Trip.md` | Full-mode round trip on the four ETRI clips: arm quality bar before/after, group errors, why the arms drifted, the full-mode shape and translation fixes |
 | `ETRI_Hands23_vs_MediaPipe.md` | Hands23 vs MediaPipe (Hands and the object detector) for hands and held objects on the four ETRI sample clips; why Hands23 replaced the object detector |
 | `ETRI_Object_Contact_Experiments.md` | Object localisation, depth, 3D object, contact and body-correction experiments on four ETRI clips: methods, numbers, verdicts, what to use, limitations and the owner review items |
