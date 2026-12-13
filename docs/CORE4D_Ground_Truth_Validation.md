@@ -382,7 +382,7 @@ Each choice is backed by the numbers above, and each says where it is untested.
 **Contact.**
 - No method qualifies as a detector (best F1 0.51, kappa 0.22). If a contact signal is needed now, report Hands23
   `object_contact` (C1) alone as a soft cue (recall 0.59, precision 0.46), and say so.
-- Do not fuse C1, C2, C3 (C4 kappa 0.09). Drop C2 (kappa -0.06) and C3-3D (recall 0.14).
+- Do not fuse C1, C2, C3 (C4 kappa 0.09). Drop C2 for large rigid objects (kappa -0.06; it depends on the O4 masks) and C3-3D (recall 0.14).
 - Treat C1 windows as unreliable in length (62% of GT windows found, 76% of C1 windows false); timing of the
   windows that do match has no systematic bias (onset median 0, offset +2 frames) but is loose (median absolute onset
   error 13 frames over 39 matched windows).
