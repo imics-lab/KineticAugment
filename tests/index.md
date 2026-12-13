@@ -58,6 +58,7 @@ Run with `pytest tests/` from the repo root.
 | `test_generation_plausibility.py` | Tests the plausibility energy and its calibration (zero on smooth real-like motion, positive and differentiable for jumps) |
 | `test_generation_skeleton_tree.py` | Tests the body and hand kinematic trees and direction <-> landmark round trips (numpy and torch) |
 | `test_generation_fitting.py` | Tests the per-frame SMPL-X fitter (clip fit, batching, missing shoulder, rotation round trip) and SMPL-X bone axes |
+| `test_generation_smplx_noise.py` | Tests SMPL-X joint noise on generated frames (profile filtering, zero noise is the identity, seeded arm and finger offsets, replace mode keeps the wrist) |
 | `test_generation_fixers.py` | Tests Fixer A (angle clamp, error reduction, clean-frame passthrough, speed cap) and the Phase 2 stubs |
 | `test_generation_standin.py` | Tests the stand-in generator (damage rate, clean passthrough, angle detection, bone stretch, seed reproducibility) |
 | `test_generation_loop.py` | Tests the generate-check-fix loop (teacher-mode false positives, unchecked passthrough, short clip skip, free-mode follow-on counting) |

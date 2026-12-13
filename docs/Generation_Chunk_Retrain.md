@@ -295,32 +295,57 @@ left-handed signers were mirrored. The real-clip row here uses mirrored clips, s
 reference. Fixer C's limits were recalibrated on mirrored clips
 (`configs/plausibility_limits_rh.yaml`).
 
-### 6.4 SMPL-X noise after fitting (assessment, not built)
+### 6.4 SMPL-X noise after fitting (built 2026-12-13)
 
-The idea: generate with little sampler noise, fit SMPL-X, then add the variation in joint space
-(joint rotations and MANO finger pose), smooth over time, and read the landmarks back.
+`generation/smplx_noise.py`: `smplx_noise(frames, profile, fitter, seed, mode)` fits the generated
+clip (`FrameFitter.fit_clip`), builds a body-and-hands `ClipData` with an empty face
+(`clip_from_fits`), runs only the profile's `body.*` and `fingers.*` entries (`joint_profile`; scene,
+timing and face are switched off, so frame count and clock stay) and reads the landmarks back:
 
-- **Why it suits this problem.** In joint space a finger bends as one unit, bone lengths are fixed,
-  and joint limits are known, which is exactly the structure §3.1 says the model lacks. The loop
-  already fits every frame (`FrameFit.rotations`, MANO `hand_fits`), and the week-4 augmentations
-  already do this kind of noise on real clips with calibrated ranges: `FingerCoupledNoise`,
-  `HandshapeJitter` (with a handshape-class guard), `ArmCoupledNoise`, `LocationJitter`,
-  `MovementSizeScaling` (`src/kinetic_augment/augmentations/{fingers,body}.py`, ranges in
-  `docs/Augmentation_Ranges.md`).
-- **What it cannot do.** It varies a performance of the sign; it does not choose the sign. With the
-  noise off the v-only model raised both hands and dropped the arms early, and joint noise on top
-  would vary that wrong performance. Path-level variety (which way the hand travels) still has to
-  come from the generator, with drift about 0.1 to 0.2.
-- **The gap.** The week-4 chain runs on `ClipData` built from the V1.3 round trip, which includes
-  the face. Generated clips have only body and hands. The cheapest route is to build a body-and-hands
-  `ClipData` from the loop's per-frame fits and run a week-4 profile with the face entries off. A
-  per-frame version inside the loop would need its offsets smoothed over time (for example one
-  draw per clip, as `FingerCoupledNoise` does), or it brings back the shake.
-- **Suggested split:** generator with drifting noise for which way the sign goes; SMPL-X
-  augmentations for how this signer's body and hands do it.
+- `mode="delta"` (default): generated landmarks plus the change the noise made,
+  `generated + (noisy SMPL-X - clean SMPL-X)`, on pose rows 11-16 and both hands.
+- `mode="replace"`: pose rows 11-16 and hands become the noisy SMPL-X landmarks (hands moved onto
+  the generated wrist), so every hand is a possible MANO hand.
+
+Week-4 arm and finger noise draw one offset per clip, so the noise is smooth over time. Tests:
+`tests/test_generation_smplx_noise.py`.
+
+**Measured** on the 12 held-out clips of §6.3: v-only model, drift 0.2, seed 11, default week-4
+profile (`body.joint_coupled_noise` and `fingers.joint_coupled_noise`), two SMPL-X draws. Medians
+over clips; output `data/generation_cache/model/smplx_noise_drift0.2.json`.
+
+| Track | Finger turn °/frame | Wrist path vs real | Hand MANO fit error |
+|---|---|---|---|
+| Real | 8.7 | 1.00 | 8.1 mm |
+| Generated | 9.7 | 1.51 | 22.4 mm |
+| + SMPL-X noise, delta | 9.9 / 10.0 | 1.51 | 22.4 mm |
+| + SMPL-X noise, replace | 12.6 / 12.7 | 1.50 | 4.1 mm |
+
+| | Right hand shape | Arm joints |
+|---|---|---|
+| Two SMPL-X draws apart | 9.3 mm | 18.8 mm |
+| Delta draw vs generated | 4.4 mm | 8.8 mm |
+| Replace draw vs generated | 17.5 mm | 20.1 mm |
+
+- **Delta adds variety without shake.** Finger turn barely moves (9.7 to 9.9), and two draws differ
+  by about 9 mm in hand shape and 19 mm at the arm joints.
+- **Delta keeps the crumpled hands.** The MANO fit error stays at 22 mm, because the noise is added
+  to the generated hand, not to a clean one.
+- **Replace makes every hand a possible MANO hand** (4 mm) but adds frame-to-frame finger motion
+  (12.6 °/frame against 8.7 real): each frame's MANO fit of a badly formed hand lands on a
+  slightly different shape. It changes the hand by 17.5 mm, more than the noise itself.
+- **The path is unchanged** (1.51 in every row): joint noise does not fix the long held-out paths.
+- **Video:** `data/generation_cache/demo/bed_05636_v_only_drift0.2_smplx.mp4`: real, generated,
+  two delta draws and one replace draw, with a right-hand close-up row.
+
+So the split of §6.4's assessment holds: the generator (drift 0.1 to 0.2) picks the path, SMPL-X
+noise varies how the arms and fingers do it. Neither fixes a badly formed hand; that needs the
+generator to learn hand shapes (How_It_Works §10). Replace mode would need its hand fits smoothed
+over time (for example `fit_window` or a filter on the MANO pose) before it is usable.
 
 ## 7. Open items
 
+- SMPL-X noise in replace mode adds finger motion; smooth the hand fits over time first (§6.4).
 - Fixer C diverges with v-prediction (§6.3); fixer B's re-draws add jitter (re-draw from a drifted
   pattern instead).
 - The left hand in "bed", the first-frame jump and the held-out path length are unchanged by any

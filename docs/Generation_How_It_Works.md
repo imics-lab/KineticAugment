@@ -276,9 +276,10 @@ Each line is a direction, not a decision.
 
 - **Slowly varying noise**: tried (`noise_drift`); 0.1 to 0.2 is the useful range
   ([`Generation_Chunk_Retrain.md`](Generation_Chunk_Retrain.md) §6.1).
-- **Variety in SMPL-X joint space instead of the sampler**: generate with little noise, fit, then
-  run the week-4 finger and arm augmentations on the fitted clip. Assessment in
-  [`Generation_Chunk_Retrain.md`](Generation_Chunk_Retrain.md) §6.4.
+- **Variety in SMPL-X joint space on top of the sampler**: built
+  (`generation/smplx_noise.py`): fit the generated clip, run the week-4 arm and finger joint noise,
+  read the change back. It adds smooth, seed-dependent variety without shake, but cannot fix a
+  badly formed hand ([`Generation_Chunk_Retrain.md`](Generation_Chunk_Retrain.md) §6.4).
 - **Store hands as hand shapes, not 20 free bones**: a few PCA or MANO pose components per hand, so
   the fingers can only move together in ways real hands do. Directly targets problem 1.
 - **More data per sign**: more WLASL clips and signers, or the other sign datasets; 3 clips per sign
