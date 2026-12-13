@@ -19,7 +19,7 @@ Hugging Face `leolyliu/CORE4D`. Everything here except this index is git-ignored
 | `experiments/body/` | `<view>_full.npz`, `<view>_arms.npz` fit caches, `<view>_scores.pkl`, `metrics.json`, `review_b1.mp4 to review_b3.mp4` (`scripts/core4d/body_fit.py`) |
 | `experiments/hands23/` | `<view>_RGB_hands23.json` Hands23 boxes (full-frame normalised, stride in each file) (`scripts/core4d/run_hands23.py`) |
 | `experiments/depth/` | `<view>_depth.npz` (`inv_depth` (T,270,480) float16, `frames`) and `metrics.json` (`scripts/core4d/depth_maps.py`) |
-| `experiments/objects/` | `<view>_body_sil.npz`, `<view>_tracks.npz` (O1 to O4), `metrics.json`, `review_best_*.mp4`, `review_worst_*.mp4` (`scripts/core4d/object_*.py`) |
+| `experiments/objects/` | `<view>_body_sil.npz`, `<view>_tracks.npz` (O1 to O4), `metrics.json` (keys `pooled`, `pooled_by_set` all/contact/no_contact, per-view `by_set`, `owner_review`, `views_unranked`), `review_best_*.mp4`, `review_worst_*.mp4` (`scripts/core4d/object_*.py`) |
 | `experiments/logs/` | Run logs |
 | `index.md` | This index |
 

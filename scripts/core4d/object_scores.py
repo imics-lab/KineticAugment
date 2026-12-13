@@ -29,7 +29,11 @@ O1/O2 boxes are compared with the GT object box (tight box of label 3, ``c<c>_ob
 Verdicts (``core4d.object_verdict``): works at median IoU >= 0.5 and recall >= 0.6, fails below
 median IoU 0.3 or recall 0.3, else needs owner review. Outputs under ``experiments/objects/``:
 ``metrics.json`` and review MP4s (``review_best_<i>_<view>.mp4``, ``review_worst_<i>_<view>.mp4``,
-the 3 best and 3 worst views by the mean of the O3 and O4 median IoU over visible frames).
+the 3 best and 3 worst views by the mean of the O3 and O4 median IoU over visible frames, among
+views with at least ``MIN_VISIBLE_FRAMES`` visible GT frames).
+
+Frame sets (``pooled_by_set``, per view ``by_set``): ``all`` (same as ``pooled``), ``contact``
+(target person's hand within 2 cm of the GT object on that frame, either hand) and ``no_contact``.
 """
 
 import argparse
@@ -51,6 +55,10 @@ EXCLUDED = ("20231030_044_c2_p1",)
 MW, MH = ot.MASK_W, ot.MASK_H
 SIDES = ot.SIDES
 METHODS = ("O1", "O2", "O3", "O4")
+# A view needs this many visible GT frames to enter the best/worst review ranking. Mask frames are
+# every 3rd motion frame (~5 per second), so 10 frames is about 2 s of visible object; below that
+# a median IoU is dominated by 1 to 5 frames and the review video shows mostly no GT object.
+MIN_VISIBLE_FRAMES = 10
 
 
 def small(label_img, cond):
@@ -86,8 +94,10 @@ def score_view(root, view):
     mf = gt["mask_frames"]
     area = gt[f"c{c}_mask_area"][:, 2]
     gt_box = gt[f"c{c}_obj_box"] * np.array([W, H, W, H])
+    # target person's hand (either hand) within 2 cm of the object in GT, on the motion frame
+    contact_t = core4d.gt_contact(gt["contact_dist"][:, p - 1, :]).any(axis=1)
     rows = {
-        k: [] for k in ("k", "t", "visible", "flagged", "has_box1", "has_box2")
+        k: [] for k in ("k", "t", "visible", "flagged", "contact", "has_box1", "has_box2")
     }  # frame-level bookkeeping
     per = {m: {"iou": [], "out": []} for m in METHODS}
     leak = {m: {"gt_any": [], "gt_target_nohand": [], "proxy": [], "k": []} for m in ("O3", "O4")}
@@ -102,6 +112,7 @@ def score_view(root, view):
         rows["t"].append(int(t))
         rows["visible"].append(vis)
         rows["flagged"].append(bool(z["flagged"][t]))
+        rows["contact"].append(bool(contact_t[t]))
         lab = labels[k]
         obj_s = small(lab, lab == 3)
         any_s = small(lab, (lab == 1) | (lab == 2))
@@ -145,9 +156,21 @@ def score_view(root, view):
     }
 
 
-def method_summary(res, m, unflagged_only=False):
+FRAME_SETS = ("all", "contact", "no_contact")
+
+
+def frame_set_mask(r, fs):
+    """Boolean frame selector for a frame set: all, contact (target hand within 2 cm of the GT
+    object, either hand, since both hands' outputs are combined per frame) or no_contact."""
+    if fs == "all":
+        return np.ones(len(r["k"]), bool)
+    return r["contact"] if fs == "contact" else ~r["contact"]
+
+
+def method_summary(res, m, unflagged_only=False, fs="all"):
     r = res["rows"]
     sel = ~r["flagged"] if (unflagged_only or m == "O4") else np.ones(len(r["k"]), bool)
+    sel = sel & frame_set_mask(r, fs)
     s = core4d.localisation_summary(
         res["per"][m]["iou"][sel], res["per"][m]["out"][sel], r["visible"][sel]
     )
@@ -155,11 +178,12 @@ def method_summary(res, m, unflagged_only=False):
     return s
 
 
-def pool(results, m, unflagged_only=False):
+def pool(results, m, unflagged_only=False, fs="all"):
     iou, out, vis = [], [], []
     for res in results.values():
         r = res["rows"]
         sel = ~r["flagged"] if (unflagged_only or m == "O4") else np.ones(len(r["k"]), bool)
+        sel = sel & frame_set_mask(r, fs)
         iou.append(res["per"][m]["iou"][sel])
         out.append(res["per"][m]["out"][sel])
         vis.append(r["visible"][sel])
@@ -212,7 +236,7 @@ def pooled_leak(results, m, unflagged_only=False):
     }
 
 
-def pooled_pixel_leak(root, results, views, m):
+def pooled_pixel_leak(root, results, views, m, fs="all"):
     """Pixel-pooled GT leak (sum of mask pixels on GT person / sum of mask pixels)."""
     num = den = 0.0
     for v in views:
@@ -221,11 +245,25 @@ def pooled_pixel_leak(root, results, views, m):
         L = res["leak"][m]
         flagged = r["flagged"][np.searchsorted(r["k"], L["k"])]
         keep = ~flagged if m == "O4" else np.ones(len(L["k"]), bool)
+        keep = keep & frame_set_mask(r, fs)[np.searchsorted(r["k"], L["k"])]
         for k, f in zip(L["k"][keep], L["gt_any"][keep]):
             n = res["masks"][m][int(np.searchsorted(r["k"], k))].sum()
             num += f * n
             den += n
     return float(num / den) if den else None
+
+
+def set_block(root, results, views, fs):
+    """Pooled metrics of every method on one frame set, with the pixel-pooled GT body leak."""
+    block = {m: pool(results, m, fs=fs) for m in METHODS}
+    for m in ("O3", "O4"):
+        block[m]["gt_body_leak"] = pooled_pixel_leak(root, results, views, m, fs)
+    return block
+
+
+def rankable_views(out_views, results, min_visible=MIN_VISIBLE_FRAMES):
+    """View ids with at least ``min_visible`` visible GT frames (the others cannot be ranked)."""
+    return [v for v in out_views if int(results[v]["rows"]["visible"].sum()) >= min_visible]
 
 
 # ------------------------------------------------------------------ review video
@@ -337,6 +375,11 @@ def main():
         },
         "leak_proxy_vs_gt": {m: pooled_leak(results, m) for m in ("O3", "O4")},
         "leak_proxy_vs_gt_unflagged": {m: pooled_leak(results, m, True) for m in ("O3", "O4")},
+        "owner_review": "contact-conditioned vs all-frame verdict",
+        "owner_review_note": "Which frame set the plan's verdict uses is an owner decision. "
+        "`pooled` (all mask frames) is unchanged; `pooled_by_set` splits the same frames into "
+        "all / contact (target hand within 2 cm of the GT object, either hand) / no_contact.",
+        "pooled_by_set": {fs: set_block(root, results, views, fs) for fs in FRAME_SETS},
         "views": {},
     }
     for v in views:
@@ -345,13 +388,20 @@ def main():
             "flagged_mask_frames": int(res["rows"]["flagged"].sum()),
             "mask_frames": int(len(res["rows"]["k"])),
             **{m: method_summary(res, m) for m in METHODS},
+            "by_set": {
+                fs: {m: method_summary(res, m, fs=fs) for m in METHODS} for fs in FRAME_SETS
+            },
             "leak": {m: pooled_leak({v["id"]: res}, m) for m in ("O3", "O4")},
         }
     score = {
         vid: np.nanmean([d["O3"]["median_iou_all"] or 0.0, d["O4"]["median_iou_all"] or 0.0])
         for vid, d in out["views"].items()
     }
+    ok_views = set(rankable_views(out["views"], results))
+    score = {v: x for v, x in score.items() if v in ok_views}
     order = sorted(score, key=score.get)
+    out["min_visible_frames_for_ranking"] = MIN_VISIBLE_FRAMES
+    out["views_unranked"] = sorted(set(out["views"]) - ok_views)
     out["review_views"] = {"worst": order[:3], "best": order[::-1][:3]}
     out["view_ranking_score"] = score
     dest = "metrics.json" if not args.views else "metrics_subset.json"
@@ -364,6 +414,10 @@ def main():
                 render(root, vmap[vid], results[vid], dest)
                 print("wrote", dest.name, flush=True)
     p = out["pooled"]
+    for fs in FRAME_SETS:
+        for m in METHODS:
+            s = out["pooled_by_set"][fs][m]
+            print(fs, m, s["verdict"], s["median_iou"], s["recall"])
     for m in METHODS:
         s = p[m]
         print(

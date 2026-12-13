@@ -304,3 +304,53 @@ def test_localisation_summary_and_verdict():
     assert core4d.object_verdict(0.8, 0.29) == "fails"
     assert core4d.object_verdict(None, 0.0) == "fails"
     assert core4d.object_verdict(None, 0.5) == "needs owner review"
+
+
+def _object_scores():
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("cv2")
+    root = Path(__file__).resolve().parents[1] / "scripts"
+    for sub in ("core4d", "adl_objects"):
+        sys.path.insert(0, str(root / sub))
+    return pytest.importorskip("object_scores")
+
+
+def test_contact_frame_sets_split_pooled_scores():
+    osc = _object_scores()
+    # frames 0-2 in contact, 3-5 not; the method locates well only in contact
+    rows = {
+        "k": np.arange(6),
+        "visible": np.ones(6, bool),
+        "flagged": np.zeros(6, bool),
+        "contact": np.array([True, True, True, False, False, False]),
+    }
+    per = {
+        m: {"iou": np.array([0.9, 0.8, 0.7, 0.0, 0.1, 0.0]), "out": np.ones(6, bool)}
+        for m in osc.METHODS
+    }
+    res = {"rows": rows, "per": per}
+    results = {"v": res}
+    assert osc.frame_set_mask(rows, "all").all()
+    assert osc.frame_set_mask(rows, "contact").sum() == 3
+    assert (osc.frame_set_mask(rows, "no_contact") == ~rows["contact"]).all()
+    allf = osc.pool(results, "O3", fs="all")
+    con = osc.pool(results, "O3", fs="contact")
+    non = osc.pool(results, "O3", fs="no_contact")
+    assert allf["frames"] == 6 and con["frames"] == 3 and non["frames"] == 3
+    assert con["median_iou"] == pytest.approx(0.8) and con["verdict"] == "works"
+    assert non["median_iou"] == pytest.approx(0.0) and non["verdict"] == "fails"
+    # default argument keeps the all-frame numbers
+    assert osc.pool(results, "O3") == allf
+    assert osc.method_summary(res, "O3", fs="contact")["median_iou"] == pytest.approx(0.8)
+
+
+def test_rankable_views_needs_min_visible_frames():
+    osc = _object_scores()
+
+    def res(n):
+        return {"rows": {"visible": np.array([True] * n + [False] * 5)}}
+
+    results = {"a": res(3), "b": res(osc.MIN_VISIBLE_FRAMES), "c": res(40)}
+    assert osc.rankable_views(results, results) == ["b", "c"]
