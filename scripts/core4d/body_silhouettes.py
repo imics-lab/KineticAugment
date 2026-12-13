@@ -53,7 +53,9 @@ def run_view(skeleton, root, view):
         valid=valid,
         mask_frames=mask_frames,
     )
-    print(f"{view['id']}: {int(valid.sum())}/{len(valid)} mask frames with a silhouette", flush=True)
+    print(
+        f"{view['id']}: {int(valid.sum())}/{len(valid)} mask frames with a silhouette", flush=True
+    )
 
 
 def main():
@@ -64,7 +66,9 @@ def main():
     exp = Path(args.root) / "experiments"
     (exp / "objects").mkdir(parents=True, exist_ok=True)
     views = json.loads((exp / "gt" / "views.json").read_text())
-    views = [v for v in views if v["id"] not in EXCLUDED and (not args.views or v["id"] in args.views)]
+    views = [
+        v for v in views if v["id"] not in EXCLUDED and (not args.views or v["id"] in args.views)
+    ]
     skeleton = load_face_models(str(Path(__file__).resolve().parents[2] / "models")).skeleton
     for v in views:
         run_view(skeleton, args.root, v)

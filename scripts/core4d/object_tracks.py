@@ -155,7 +155,9 @@ def main():
     ot.FRAMES_TMP = exp / "objects" / "_frames"
     ot.dump_frames = dump_aligned
     views = json.loads((exp / "gt" / "views.json").read_text())
-    views = [v for v in views if v["id"] not in EXCLUDED and (not args.views or v["id"] in args.views)]
+    views = [
+        v for v in views if v["id"] not in EXCLUDED and (not args.views or v["id"] in args.views)
+    ]
     predictor, device = ot.build_predictor()
     print(f"SAM 2 on {device}", flush=True)
     t0 = time.time()
@@ -169,7 +171,10 @@ def main():
             continue
         t1 = time.time()
         run_view(v, args.root, predictor)
-        print(f"{v['id']}: done in {time.time() - t1:.0f} s (elapsed {time.time() - t0:.0f} s)", flush=True)
+        print(
+            f"{v['id']}: done in {time.time() - t1:.0f} s (elapsed {time.time() - t0:.0f} s)",
+            flush=True,
+        )
     shutil.rmtree(exp / "objects" / "_frames", ignore_errors=True)
 
 

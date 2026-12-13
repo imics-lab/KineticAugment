@@ -32,7 +32,9 @@ def run_view(state, root, view):
     exp = Path(root) / "experiments"
     gt = np.load(exp / "gt" / f"{view['sequence'].replace('/', '_')}.npz")
     vf = gt[f"c{view['camera']}_video_frame"]
-    cap = cv2.VideoCapture(str(Path(root) / view["sequence"] / f"camera{view['camera']}" / "color.mp4"))
+    cap = cv2.VideoCapture(
+        str(Path(root) / view["sequence"] / f"camera{view['camera']}" / "color.mp4")
+    )
     need = {int(f) for f in vf if f >= 0}
     done, pos, elapsed = {}, -1, 0.0
     last = max(need)
@@ -67,7 +69,9 @@ def main():
     exp = Path(args.root) / "experiments"
     (exp / "depth").mkdir(parents=True, exist_ok=True)
     views = json.loads((exp / "gt" / "views.json").read_text())
-    views = [v for v in views if v["id"] not in EXCLUDED and (not args.views or v["id"] in args.views)]
+    views = [
+        v for v in views if v["id"] not in EXCLUDED and (not args.views or v["id"] in args.views)
+    ]
     requested = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     processor, model, device = dm.load_model(requested)
     state = {"processor": processor, "model": model, "device": device, "fallbacks": []}

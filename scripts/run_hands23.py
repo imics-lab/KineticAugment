@@ -122,8 +122,7 @@ def build_predictor(weights, hand=0.7, first=0.5, second=0.3, hand_rela=0.3, obj
 def _box(b, crop, width, height, scale=1.0):
     x0, y0, x1, y1 = (float(v) for v in b)
     return [
-        round(v, 4)
-        for v in box_to_frame((x0, y0, x1 - x0, y1 - y0), crop, width, height, scale)
+        round(v, 4) for v in box_to_frame((x0, y0, x1 - x0, y1 - y0), crop, width, height, scale)
     ]
 
 

@@ -111,10 +111,15 @@ def score_view(root, view):
             b = side_union_box(z, key, t)
             per[m]["out"].append(b is not None)
             per[m]["iou"].append(
-                ob.box_iou(b, gt_box[k]) if (b is not None and vis and np.isfinite(gt_box[k]).all()) else np.nan
+                ob.box_iou(b, gt_box[k])
+                if (b is not None and vis and np.isfinite(gt_box[k]).all())
+                else np.nan
             )
             masks[m].append(b)
-        for m, hk, pk in (("O3", "has_mask", "mask_packed"), ("O4", "o4_has_mask", "o4_mask_packed")):
+        for m, hk, pk in (
+            ("O3", "has_mask", "mask_packed"),
+            ("O4", "o4_has_mask", "o4_mask_packed"),
+        ):
             mk = side_union_mask(z, hk, pk, t)
             has = bool(mk.any())
             per[m]["out"].append(has)
@@ -143,7 +148,9 @@ def score_view(root, view):
 def method_summary(res, m, unflagged_only=False):
     r = res["rows"]
     sel = ~r["flagged"] if (unflagged_only or m == "O4") else np.ones(len(r["k"]), bool)
-    s = core4d.localisation_summary(res["per"][m]["iou"][sel], res["per"][m]["out"][sel], r["visible"][sel])
+    s = core4d.localisation_summary(
+        res["per"][m]["iou"][sel], res["per"][m]["out"][sel], r["visible"][sel]
+    )
     s["verdict"] = core4d.object_verdict(s["median_iou"], s["recall"])
     return s
 
@@ -188,7 +195,9 @@ def pooled_leak(results, m, unflagged_only=False):
         "frames": int(len(cat["gt_any"])),
         "frames_with_proxy": int(ok.sum()),
         "gt_leak_any_mean": float(np.mean(cat["gt_any"])) if len(cat["gt_any"]) else None,
-        "gt_leak_target_nohand_mean": float(np.mean(cat["gt_target_nohand"])) if len(cat["gt_any"]) else None,
+        "gt_leak_target_nohand_mean": (
+            float(np.mean(cat["gt_target_nohand"])) if len(cat["gt_any"]) else None
+        ),
         "proxy_leak_mean": float(np.mean(cat["proxy"][ok])) if ok.any() else None,
         "pearson_proxy_vs_gt_any": p_any,
         "spearman_proxy_vs_gt_any": s_any,
@@ -254,7 +263,13 @@ def render(root, view, res, dest):
         for m in ("O1", "O2"):
             b = res["masks"][m][i]
             if b is not None:
-                cv2.rectangle(img, (int(b[0] / 2), int(b[1] / 2)), (int(b[2] / 2), int(b[3] / 2)), colors[m], 2)
+                cv2.rectangle(
+                    img,
+                    (int(b[0] / 2), int(b[1] / 2)),
+                    (int(b[2] / 2), int(b[3] / 2)),
+                    colors[m],
+                    2,
+                )
         for m in ("O3", "O4"):
             mk = res["masks"][m][i]
             if mk is not None and not (m == "O4" and r["flagged"][i]):
@@ -266,11 +281,29 @@ def render(root, view, res, dest):
              ("O4 filtered+negatives", colors["O4"])]
         ):  # fmt: skip
             cv2.rectangle(img, (12, 14 + j * 19), (26, 26 + j * 19), col, -1)
-            cv2.putText(img, txt, (34, 26 + j * 19), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
+            cv2.putText(
+                img,
+                txt,
+                (34, 26 + j * 19),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.45,
+                (255, 255, 255),
+                1,
+                cv2.LINE_AA,
+            )
         note = "GT object not visible" if not r["visible"][i] else ""
         if r["flagged"][i]:
             note += " | wrong-person frame (O4 not scored)"
-        cv2.putText(img, f"{view['id']} f{t} {note}", (6, OH - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(
+            img,
+            f"{view['id']} f{t} {note}",
+            (6, OH - 10),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (255, 255, 255),
+            1,
+            cv2.LINE_AA,
+        )
         proc.stdin.write(img.tobytes())
     proc.stdin.close()
     proc.wait()
@@ -285,7 +318,9 @@ def main():
     args = ap.parse_args()
     root = args.root
     exp = Path(root) / "experiments"
-    views = [v for v in json.loads((exp / "gt" / "views.json").read_text()) if v["id"] not in EXCLUDED]
+    views = [
+        v for v in json.loads((exp / "gt" / "views.json").read_text()) if v["id"] not in EXCLUDED
+    ]
     views = [v for v in views if not args.views or v["id"] in args.views]
     results = {v["id"]: score_view(root, v) for v in views}
     out = {
@@ -297,7 +332,9 @@ def main():
         "visible_min_pixels": core4d.VISIBLE_MIN_PIXELS,
         "pooled": {m: pool(results, m) for m in METHODS},
         "pooled_unflagged": {m: pool(results, m, True) for m in METHODS},
-        "gt_leak_pixel_pooled": {m: pooled_pixel_leak(root, results, views, m) for m in ("O3", "O4")},
+        "gt_leak_pixel_pooled": {
+            m: pooled_pixel_leak(root, results, views, m) for m in ("O3", "O4")
+        },
         "leak_proxy_vs_gt": {m: pooled_leak(results, m) for m in ("O3", "O4")},
         "leak_proxy_vs_gt_unflagged": {m: pooled_leak(results, m, True) for m in ("O3", "O4")},
         "views": {},
@@ -311,9 +348,7 @@ def main():
             "leak": {m: pooled_leak({v["id"]: res}, m) for m in ("O3", "O4")},
         }
     score = {
-        vid: np.nanmean(
-            [d["O3"]["median_iou_all"] or 0.0, d["O4"]["median_iou_all"] or 0.0]
-        )
+        vid: np.nanmean([d["O3"]["median_iou_all"] or 0.0, d["O4"]["median_iou_all"] or 0.0])
         for vid, d in out["views"].items()
     }
     order = sorted(score, key=score.get)
@@ -331,7 +366,9 @@ def main():
     p = out["pooled"]
     for m in METHODS:
         s = p[m]
-        print(m, s["verdict"], {k: (round(v, 3) if isinstance(v, float) else v) for k, v in s.items()})
+        print(
+            m, s["verdict"], {k: (round(v, 3) if isinstance(v, float) else v) for k, v in s.items()}
+        )
     print(json.dumps(out["leak_proxy_vs_gt"], indent=1))
     print(out["gt_leak_pixel_pooled"])
 
