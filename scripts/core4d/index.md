@@ -14,4 +14,5 @@ under `data/core4d/experiments/` and are never committed.
 | `body_silhouettes.py` | Fitted-body silhouettes at the mask frames for the proxy body-leak metric (reuses the ETRI functions) |
 | `object_tracks.py` | O1 to O4 per view (`.venv-objects`), importing the ETRI `object_tracks.py` logic with CORE4D frame alignment |
 | `object_scores.py` | Scores O1 to O4 against GT masks (IoU, recall, false output, GT body leak), proxy-vs-GT leak correlation, verdicts, review MP4s |
+| `object_3d.py` | R1 to R4 and depth alignment (a fitted body, b GT body, c metric, plus GT-registration-shifted b and c) against the GT object pose, for O4-with-O3-fallback and O3-only masks; imports the ETRI `object_3d.py`; turntables and MP4s |
 | `index.md` | This index |

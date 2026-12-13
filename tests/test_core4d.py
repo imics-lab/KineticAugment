@@ -354,3 +354,92 @@ def test_rankable_views_needs_min_visible_frames():
 
     results = {"a": res(3), "b": res(osc.MIN_VISIBLE_FRAMES), "c": res(40)}
     assert osc.rankable_views(results, results) == ["b", "c"]
+
+
+# --------------------------------------------------------------------------------------------
+# Task 4 helpers (core4d_depth)
+# --------------------------------------------------------------------------------------------
+from kinetic_augment.augmentations import core4d_depth as cd  # noqa: E402
+
+
+def test_zbuffer_pinhole_nearest_wins():
+    K = np.array([[400.0, 0, 480], [0, 400.0, 270], [0, 0, 1]])  # full res 960x540
+    far = np.array([[-0.5, -0.5, 4.0], [0.5, -0.5, 4.0], [0.0, 0.5, 4.0]])
+    near = np.array([[-0.1, -0.1, 2.0], [0.1, -0.1, 2.0], [0.0, 0.1, 2.0]])
+    verts = np.concatenate([far, near])
+    faces = np.array([[0, 1, 2], [3, 4, 5]])
+    zb = cd.zbuffer_pinhole(verts, faces, K, (270, 480), 0.5)
+    assert zb[135, 240] == pytest.approx(2.0)  # near triangle covers the centre
+    assert zb[135, 240 - 9] == pytest.approx(4.0)  # only the far one out there
+    assert zb[5, 5] > 1e8
+
+
+def test_metric_inverse_fit_recovers_params():
+    rng = np.random.default_rng(1)
+    z = rng.uniform(2.0, 4.0, 500)
+    inv = (1.0 / z - 0.05) / 3.0  # 1/z = 3 inv + 0.05
+    a, b = cd.fit_metric_inverse(inv, z)
+    assert (a, b) == pytest.approx((3.0, 0.05), abs=1e-6)
+    np.testing.assert_allclose(cd.predict_metric(inv, a, b), z, rtol=1e-6)
+    assert np.isnan(cd.predict_metric(np.array([-10.0]), a, b)).all()
+
+
+def test_alignment_scores_gain():
+    z = np.linspace(2.0, 3.0, 200)
+    perfect = cd.alignment_scores(z, z)
+    assert perfect["rel"] == pytest.approx(0.0) and perfect["gain"] == pytest.approx(1.0)
+    const = cd.alignment_scores(z, np.full_like(z, np.median(z)))
+    assert const["gain"] == pytest.approx(0.0)
+    assert const["span_mm"] == pytest.approx(900.0, rel=0.01)
+
+
+def test_centre_errors_absolute_and_root_relative():
+    gt = np.array([[0.0, 0, 3.0], [0, 0, 3.0]])
+    pred = gt + [0.0, 0.0, 0.1]
+    a, r = cd.centre_errors(pred, gt, pred - [1, 0, 0], gt)  # fit root is 1 m away from GT root
+    np.testing.assert_allclose(a, 100.0)
+    np.testing.assert_allclose(r, 1000.0)  # the root offset, z error cancels in the root-relative
+    a2, r2 = cd.centre_errors(pred + [5, 5, 5], gt, pred + [5, 5, 5], gt)
+    np.testing.assert_allclose(r2, 0.0)  # a rigid offset of the whole fit cancels
+    assert np.isnan(cd.centre_errors(pred, gt)[1]).all()
+
+
+def test_size_error_sorted_and_nan():
+    ext = np.array([0.6, 0.8, 0.5])
+    half = np.array([[0.4, 0.25, 0.3], [np.nan] * 3])  # dims 0.8 0.5 0.6 in another order
+    err = cd.size_error(half, ext)
+    assert err[0] == pytest.approx(0.0) and np.isnan(err[1])
+    assert cd.size_error(np.array([[0.2, 0.2, 0.2]]), ext)[0] == pytest.approx(
+        (0.1 / 0.5 + 0.2 / 0.6 + 0.4 / 0.8) / 3
+    )
+
+
+def test_relative_pose_rigid_has_no_drift():
+    from scipy.spatial.transform import Rotation
+
+    rng = np.random.default_rng(2)
+    n = 30
+    wr = Rotation.from_rotvec(rng.normal(size=(n, 3))).as_matrix()
+    wp = rng.normal(size=(n, 3))
+    off = np.array([0.1, -0.2, 0.3])
+    r_rel = Rotation.from_rotvec([0.3, 0.1, -0.2]).as_matrix()
+    oc = np.einsum("nij,j->ni", wr, off) + wp  # object rigidly attached to the wrist
+    orot = wr @ r_rel
+    tr, ro = cd.relative_pose(oc, orot, wp, wr)
+    d = cd.drift(tr, ro)
+    assert d["trans_std_mm"] < 1e-6 and d["rot_std_deg"] < 1e-4 and d["n"] == n
+    oc2 = oc + rng.normal(scale=0.05, size=oc.shape)  # a loose object drifts
+    d2 = cd.drift(*cd.relative_pose(oc2, orot, wp, wr))
+    assert d2["trans_std_mm"] > 50
+    assert cd.drift(tr, ro, select=np.arange(n) < 3) is None
+    tr_nan = tr.copy()
+    tr_nan[0] = np.nan
+    assert cd.drift(tr_nan, ro)["n"] == n - 1
+
+
+def test_verdict_3d_rules():
+    assert cd.verdict_3d(100.0, 0.2) == "works"
+    assert cd.verdict_3d(100.0, 0.5) == "needs owner review"
+    assert cd.verdict_3d(200.0, 0.1) == "needs owner review"
+    assert cd.verdict_3d(350.0, 0.1) == "fails"
+    assert cd.verdict_3d(float("nan"), 0.1) == "needs owner review"

@@ -28,4 +28,5 @@
 | `contact.py` | Hands23 contact track per anatomical hand (side matching by nearest pose wrist), contact windows (hysteresis rule, body cross-check confidence), and comparison with hand-labelled windows; data only, nothing enforces contact |
 | `etri.py` | ETRI-Activity3D full-body round trip: loader, `build_etri_clip` (contact windows and per-frame camera attached), per-group read-back errors, `<n>_full.npz` cache and the full-vs-arms report |
 | `core4d.py` | Model-free CORE4D helpers: sequence and camera loader, projection, hand vertex ids, surface densification, contact distance, root-relative and Procrustes MPJPE, oracle crop track and crop-to-frame mapping, wrong-person flags, MediaPipe-to-SMPL-X joint map |
+| `core4d_depth.py` | CORE4D 3D-object helpers: GT z-buffer render in the camera frame, metric inverse-depth fit, depth-alignment gain, centre and box-size errors, hand-to-object relative pose and drift, Task 4 verdict rule |
 | `index.md` | This index |
