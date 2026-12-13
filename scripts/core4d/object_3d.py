@@ -67,7 +67,7 @@ from kinetic_augment.augmentations.objects import track_runs, unpack_masks  # no
 from kinetic_augment.body_model.assembly import global_rotations, pose_mesh  # noqa: E402
 from kinetic_augment.body_model.face_pipeline import load_face_models  # noqa: E402
 
-EXCLUDED = ("20231030_044_c2_p1",)
+EXCLUDED = core4d.EXCLUDED_VIEWS
 W, H = e3.W, e3.H
 VARIANTS = ("o4fb", "o3")
 SIDES = ("left", "right")
@@ -409,7 +409,6 @@ def view_errors(z, var, side):
     """Per-frame arrays for one view/variant/side: errors by representation plus frame sets."""
     pre = f"{var}_{side}_"
     ok = ~z["flagged"] & (z[pre + "track"] >= 0)
-    wr = z[pre + "wrist"].astype(int)
     cen = {
         "r1": z[pre + "r1"],
         "r2": z[pre + "centroid"],
@@ -677,7 +676,7 @@ def gt_box_corners(gt, c, t):
 def media(root, view, skeleton, faces, var="o4fb"):
     exp = Path(root) / "experiments"
     outd = exp / "objects3d"
-    vid, p, c = view["id"], view["person"], view["camera"]
+    vid, c = view["id"], view["camera"]
     z = np.load(outd / f"{vid}_objects3d.npz")
     gt = np.load(exp / "gt" / f"{view['sequence'].replace('/', '_')}.npz")
     fit = np.load(exp / "body" / f"{vid}_full.npz")

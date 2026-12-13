@@ -26,7 +26,13 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import run_hands23 as rh  # noqa: E402
 
-EXCLUDED = ("20231030_044_c2_p1",)  # wrong person in 198/199 frames (body/metrics.json)
+
+def excluded_views(exp):
+    """Views body_fit excluded (this venv has no scipy, so core4d.EXCLUDED_VIEWS is not imported)."""
+    path = Path(exp) / "body" / "metrics.json"
+    if not path.exists():
+        raise SystemExit("run body_fit.py first: %s is missing" % path)
+    return [e["view"] for e in json.loads(path.read_text())["views_excluded"]]
 
 
 def run_view(demo, predictor, root, view, stride, limit=None):
@@ -78,7 +84,7 @@ def main():
     args = ap.parse_args()
     exp = Path(args.root) / "experiments"
     views = [v["id"] for v in json.loads((exp / "gt" / "views.json").read_text())]
-    views = [v for v in (args.views or views) if v not in EXCLUDED]
+    views = [v for v in (args.views or views) if v not in excluded_views(exp)]
     demo, predictor = rh.build_predictor(
         rh.DEFAULT_WEIGHTS, hand=args.hand_thresh, first=args.obj_thresh
     )

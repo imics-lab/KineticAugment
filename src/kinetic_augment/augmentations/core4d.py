@@ -32,6 +32,9 @@ JOINT_GROUPS = {
     "head": [12, 15],
 }
 MASK_STRIDE = 3  # mask k belongs to motion frame 3k
+# View left out of every score: the tracked person is the wrong one in 198 of 199 frames
+# (body/metrics.json views_excluded; body_fit.excluded_views derives it from the flags).
+EXCLUDED_VIEWS = ("20231030_044_c2_p1",)
 
 
 # --------------------------------------------------------------------------------------------

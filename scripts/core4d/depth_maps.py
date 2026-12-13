@@ -3,7 +3,7 @@
 Depth Anything V2 small on the full camera frames of every CORE4D view.
 
 Run from the repo root in the objects environment:
-    .venv-objects/bin/python scripts/core4d/depth_maps.py [--views ID ...] [--root data/core4d]
+    PYTHONPATH=src .venv-objects/bin/python scripts/core4d/depth_maps.py [--views ID ...] [--root data/core4d]
 
 Reuses the model loading and prediction of ``scripts/adl_objects/depth_maps.py`` (same 480x270 raw
 relative inverse depth, no per-frame normalisation). Row t is motion frame t (the camera's video
@@ -24,8 +24,9 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adl_objects"))
 import depth_maps as dm  # noqa: E402
+from kinetic_augment.augmentations import core4d  # noqa: E402
 
-EXCLUDED = ("20231030_044_c2_p1",)
+EXCLUDED = core4d.EXCLUDED_VIEWS
 
 
 def run_view(state, root, view):

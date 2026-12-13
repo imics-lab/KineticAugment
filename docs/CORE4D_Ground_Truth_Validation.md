@@ -3,6 +3,7 @@
 Plan: [`superpowers/plans/2026-12-06-core4d-ground-truth-validation.md`](superpowers/plans/2026-12-06-core4d-ground-truth-validation.md).
 Scripts: [`../scripts/core4d/`](../scripts/core4d/index.md). Data, media and every `metrics.json` are gitignored under
 `data/core4d/experiments/`. Owner review pack: `data/core4d/experiments/review/index.md` (also gitignored).
+Reproducing (sequence list, view-selection rule, download and run order): [`../scripts/core4d/index.md`](../scripts/core4d/index.md#reproducing-the-sample).
 
 The ETRI experiments ([`ETRI_Object_Contact_Experiments.md`](ETRI_Object_Contact_Experiments.md)) had no ground
 truth, so nothing there could be called correct, only consistent. CORE4D has SMPL-X bodies, object poses, object

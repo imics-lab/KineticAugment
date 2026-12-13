@@ -38,8 +38,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adl_objects"))
 import object_tracks as ot  # noqa: E402
 
 from kinetic_augment.augmentations import objects as ob  # noqa: E402
+from kinetic_augment.augmentations import core4d  # noqa: E402
 
-EXCLUDED = ("20231030_044_c2_p1",)
+EXCLUDED = core4d.EXCLUDED_VIEWS
 
 
 class AlignedVideo:

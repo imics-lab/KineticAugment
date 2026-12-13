@@ -7,7 +7,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-MATCH_IOU = 0.3  # the same temporal IoU as contact.MATCH_IOU
+from .contact import MATCH_IOU
 
 
 def flag_runs(flags) -> List[Tuple[int, int]]:

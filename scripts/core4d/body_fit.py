@@ -40,7 +40,6 @@ the other: GT mesh | fit without | fit with, projected into the camera image).
 import argparse
 import json
 import pickle
-import subprocess
 import sys
 import time
 from pathlib import Path

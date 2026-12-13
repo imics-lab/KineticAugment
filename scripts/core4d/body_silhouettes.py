@@ -23,11 +23,12 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adl_objects"))
 import body_silhouettes as bs  # noqa: E402
 
+from kinetic_augment.augmentations import core4d  # noqa: E402
 from kinetic_augment.augmentations.objects import pack_masks  # noqa: E402
 from kinetic_augment.body_model.assembly import pose_mesh  # noqa: E402
 from kinetic_augment.body_model.face_pipeline import load_face_models  # noqa: E402
 
-EXCLUDED = ("20231030_044_c2_p1",)
+EXCLUDED = core4d.EXCLUDED_VIEWS
 
 
 def run_view(skeleton, root, view):

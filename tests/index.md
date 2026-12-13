@@ -91,6 +91,7 @@ Run with `pytest tests/` from the repo root.
 | `test_lab_docs.py` | Tests that every Lab file is in its folder index, AGENTS.md lists the indexes, the setup page is a plain classic page, and the Lab doc is linked |
 | `test_lab_yaml_edit.py` | Builds the Save button's YAML in Node for every lab entry (all knobs moved) and checks each loads with `validate_profile_text`, carries the edits, writes only moved knobs (no demo overrides or `mode_weights`, Ruling R18), keeps every line and comment; skips without `node` |
 | `test_core4d.py` | Tests the CORE4D helpers on synthetic data: projection, Procrustes, contact distance, hand vertex rule, crop track and mapping, OBJ loader, crop boxes, wrong-person flags, landmark mapping, body-fit metric helpers, Task 4 depth and object-pose helpers (`core4d_depth`) |
+| `test_core4d_download.py` | Tests the CORE4D downloader's zip central-directory parsing, split-part reads, entry saving and sequence plan on a small local zip (no network) |
 | `test_core4d_contact.py` | Tests the CORE4D contact-scoring helpers (`core4d_contact`) on synthetic signals: runs, window IoU and matching, confusion and kappa against the reference, verdict rule |
 | `js/` | Node tests for the Lab page's scripts and their fixture writer (see `js/index.md`) |
 | `index.md` | This index |

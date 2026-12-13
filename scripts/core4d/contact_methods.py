@@ -57,7 +57,7 @@ from kinetic_augment.augmentations import object3d as o3  # noqa: E402
 from kinetic_augment.augmentations import objects as ob  # noqa: E402
 from kinetic_augment.body_model.face_pipeline import load_face_models  # noqa: E402
 
-EXCLUDED = ("20231030_044_c2_p1",)
+EXCLUDED = core4d.EXCLUDED_VIEWS
 VARIANTS = ("o4fb", "o3")
 SIDES = ("left", "right")
 METHODS = cm.METHODS
