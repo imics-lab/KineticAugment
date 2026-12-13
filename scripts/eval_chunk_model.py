@@ -63,7 +63,7 @@ def _seed_spread(runs):
     return _mean([np.nanmean(d) for d in dists]) if dists else float("nan")
 
 
-def evaluate_set(bundle, items, seeds, noise_scale=1.0):
+def evaluate_set(bundle, items, seeds, noise_scale=1.0, persistent_noise=False):
     """items: (gloss, frames) pairs. Returns the metrics dict for one clip set."""
     import torch
 
@@ -100,14 +100,16 @@ def evaluate_set(bundle, items, seeds, noise_scale=1.0):
     for gloss, frames in items:
         real = wrist_path(frames, cfg.k)
         runs = [
-            free_run(bundle, gloss, frames, cfg.k, seed=s, noise_scale=noise_scale)
+            free_run(bundle, gloss, frames, cfg.k, s, noise_scale, persistent_noise)
             for s in range(seeds)
         ]
         if real > 0:
             ratios += [wrist_path(r, cfg.k) / real for r in runs]
         spreads.append(_seed_spread(runs))
         jumps.append(
-            first_frame_jump(bundle, gloss, frames, cfg.k, tuple(range(seeds)), noise_scale)
+            first_frame_jump(
+                bundle, gloss, frames, cfg.k, tuple(range(seeds)), noise_scale, persistent_noise
+            )
         )
         steps_real.append(real_step(frames, cfg.k))
         turns_real.append(finger_turn(frames, cfg.k))
@@ -132,6 +134,7 @@ def evaluate_set(bundle, items, seeds, noise_scale=1.0):
         seed_spread=_mean(spreads),
         finger_turn={"real": turn_real, "generated": turn_gen},
         noise_scale=noise_scale,
+        persistent_noise=persistent_noise,
     )
     lo, hi = CALIBRATION_RANGE
     first = (
@@ -162,6 +165,11 @@ def main(argv=None) -> None:
         type=float,
         default=1.0,
         help="sampler per-step noise multiplier (1 = standard DDPM, 0 = starting noise only)",
+    )
+    ap.add_argument(
+        "--persistent-noise",
+        action="store_true",
+        help="free runs reuse one noise pattern per seed every frame (chunk scores unaffected)",
     )
     args = ap.parse_args(argv)
 
@@ -214,7 +222,7 @@ def main(argv=None) -> None:
     for path in args.models:
         bundle = ChunkBundle.load(path)
         res = {
-            name: evaluate_set(bundle, items, args.seeds, args.noise_scale)
+            name: evaluate_set(bundle, items, args.seeds, args.noise_scale, args.persistent_noise)
             for name, items in sets.items()
         }
         res["n_clips"] = {name: len(items) for name, items in sets.items()}
@@ -223,7 +231,10 @@ def main(argv=None) -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, indent=1))
 
-    print(f"criteria: {CRITERIA}; sampler noise scale {args.noise_scale}")
+    print(
+        f"criteria: {CRITERIA}; sampler noise scale {args.noise_scale}, "
+        f"persistent noise {args.persistent_noise}"
+    )
     print(f"clips per signer: {signers}")
     head = f"{'model':32s} {'set':14s} {'n':>3s} {'sens0':>6s} {'sens20':>6s} {'sens40':>6s} "
     print(head + f"{'path':>6s} {'jump':>6s} {'spread':>7s}  pass")

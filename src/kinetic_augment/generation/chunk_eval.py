@@ -229,9 +229,12 @@ def free_run(
     k: int = 16,
     seed: int = 0,
     noise_scale: float = 1.0,
+    persistent_noise: bool = False,
 ) -> List[Frame]:
     """Free-running generation of len(frames) frames, seeded with frames[:k]."""
-    gen = ChunkDiffusionGenerator(bundle, gloss, len(frames), seed=seed, noise_scale=noise_scale)
+    gen = ChunkDiffusionGenerator(
+        bundle, gloss, len(frames), seed, noise_scale=noise_scale, persistent_noise=persistent_noise
+    )
     out = list(frames[:k])
     for t in range(k, len(frames)):
         out.append(gen.propose(out, t).frame)
@@ -245,12 +248,20 @@ def first_frame_jump(
     k: int = 16,
     seeds: Tuple[int, ...] = (0, 1, 2, 3),
     noise_scale: float = 1.0,
+    persistent_noise: bool = False,
 ) -> float:
     """Median over seeds of the max wrist displacement from frames[k-1] to the generated frame k."""
     last = np.asarray(frames[k - 1].body)[list(WRISTS)]
     jumps = []
     for s in seeds:
-        gen = ChunkDiffusionGenerator(bundle, gloss, len(frames), seed=s, noise_scale=noise_scale)
+        gen = ChunkDiffusionGenerator(
+            bundle,
+            gloss,
+            len(frames),
+            s,
+            noise_scale=noise_scale,
+            persistent_noise=persistent_noise,
+        )
         new = np.asarray(gen.propose(list(frames[:k]), k).frame.body)[list(WRISTS)]
         d = np.linalg.norm(new - last, axis=-1)
         jumps.append(float(np.nanmax(d)) if np.isfinite(d).any() else float("nan"))

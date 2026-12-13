@@ -564,3 +564,21 @@ def test_generator_passes_noise_scale():
     assert gen.noise_scale == 0.0
     cold = gen.propose(hist, 6).frame
     assert not np.allclose(full.body, cold.body)
+
+
+def test_persistent_noise_reuses_pattern_per_frame_but_redraws_differ():
+    b, _ = _bundle()
+    hist = _clip(n=6)
+
+    def gen(seed):
+        return ChunkDiffusionGenerator(b, "a", total_frames=20, seed=seed, persistent_noise=True)
+
+    g = gen(3)
+    first = g.propose(hist, 6).frame
+    redraw = g.propose(hist, 6).frame  # fixer B re-drawing the same frame
+    assert not np.allclose(first.body, redraw.body)
+    later = g.propose(hist, 7).frame  # first draw at the next frame: same pattern as at frame 6
+    again = gen(3)
+    again.propose(hist, 6)
+    np.testing.assert_allclose(again.propose(hist, 7).frame.body, later.body)
+    assert not np.allclose(gen(4).propose(hist, 6).frame.body, first.body)  # seeds differ

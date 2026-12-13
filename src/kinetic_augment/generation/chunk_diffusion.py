@@ -669,6 +669,11 @@ class ChunkDiffusionGenerator:
     Each call draws a fresh sample (what fixer B needs). Presence uses hysteresis on the chunk's
     first-frame probability, starting from the last history frame's state. `noise_scale` is the
     sampler's per-step noise multiplier (see `sample_chunk`).
+
+    With `persistent_noise`, the first call at each frame t reuses one noise pattern per seed
+    instead of a fresh one, so a seed's variation stays the same from frame to frame (no
+    re-rolled shake) while different seeds still differ. Repeated calls at the same t (fixer B
+    re-drawing a frame) get the 2nd, 3rd, ... pattern of the seed, so re-draws still differ.
     """
 
     def __init__(
@@ -679,6 +684,7 @@ class ChunkDiffusionGenerator:
         seed: int = 0,
         guidance: float = 1.0,
         noise_scale: float = 1.0,
+        persistent_noise: bool = False,
     ):
         self.b = bundle
         self.cfg = bundle.config
@@ -686,6 +692,9 @@ class ChunkDiffusionGenerator:
         self.total_frames = total_frames
         self.guidance = guidance
         self.noise_scale = noise_scale
+        self.persistent_noise = persistent_noise
+        self.seed = seed
+        self._attempts: Dict[int, int] = {}
         self.device = next(bundle.model.parameters()).device
         self.rng = torch.Generator(device="cpu").manual_seed(seed)
         self.lengths: Optional[SeedLengths] = None
@@ -767,8 +776,13 @@ class ChunkDiffusionGenerator:
         ctx = self._context(history)
         gloss = torch.tensor([self.gloss_idx], device=self.device)
         progress = torch.tensor([t / max(self.total_frames, 1)], device=self.device)
-        # draw on CPU for a reproducible stream, then move to the model's device
-        seed = int(torch.randint(0, 2**31 - 1, (1,), generator=self.rng))
+        if self.persistent_noise:
+            attempt = self._attempts.get(t, 0)
+            self._attempts[t] = attempt + 1
+            seed = (self.seed * 1_000_003 + attempt) % (2**31 - 1)
+        else:
+            # draw on CPU for a reproducible stream, then move to the model's device
+            seed = int(torch.randint(0, 2**31 - 1, (1,), generator=self.rng))
         g = torch.Generator(device=self.device).manual_seed(seed)
         x0, logits = sample_chunk(
             self.b, ctx, gloss, progress, g, self.guidance, energy_fn, guide_scale, self.noise_scale
