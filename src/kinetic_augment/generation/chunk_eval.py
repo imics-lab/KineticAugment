@@ -7,7 +7,7 @@ MediaPipe pose indices: 15 and 16 are the wrists, 23 and 24 the hips; y points d
 
 from __future__ import annotations
 
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -230,10 +230,17 @@ def free_run(
     seed: int = 0,
     noise_scale: float = 1.0,
     persistent_noise: bool = False,
+    noise_drift: Optional[float] = None,
 ) -> List[Frame]:
     """Free-running generation of len(frames) frames, seeded with frames[:k]."""
     gen = ChunkDiffusionGenerator(
-        bundle, gloss, len(frames), seed, noise_scale=noise_scale, persistent_noise=persistent_noise
+        bundle,
+        gloss,
+        len(frames),
+        seed,
+        noise_scale=noise_scale,
+        persistent_noise=persistent_noise,
+        noise_drift=noise_drift,
     )
     out = list(frames[:k])
     for t in range(k, len(frames)):
@@ -249,6 +256,7 @@ def first_frame_jump(
     seeds: Tuple[int, ...] = (0, 1, 2, 3),
     noise_scale: float = 1.0,
     persistent_noise: bool = False,
+    noise_drift: Optional[float] = None,
 ) -> float:
     """Median over seeds of the max wrist displacement from frames[k-1] to the generated frame k."""
     last = np.asarray(frames[k - 1].body)[list(WRISTS)]
@@ -261,6 +269,7 @@ def first_frame_jump(
             s,
             noise_scale=noise_scale,
             persistent_noise=persistent_noise,
+            noise_drift=noise_drift,
         )
         new = np.asarray(gen.propose(list(frames[:k]), k).frame.body)[list(WRISTS)]
         d = np.linalg.norm(new - last, axis=-1)

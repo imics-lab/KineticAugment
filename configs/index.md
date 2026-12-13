@@ -12,6 +12,7 @@
 | `generation_limits_v2.yaml` | Checker v2 limits (windowed fits, 1% frame budget, narrow angle margin); default `--limits` of `scripts/run_fixer_comparison.py` |
 | `generation_limits_v2_cv.yaml` | Checker v2 limits with the angle margin chosen by signer-grouped cross-validation (`scripts/calibrate_checks.py --cv-target`) |
 | `plausibility_limits.yaml` | Plausibility limits for the guided fixer (C), calibrated on training clips by `scripts/run_fixer_comparison.py` |
+| `plausibility_limits_rh.yaml` | The same limits calibrated on right-handed clips (left-handed signers mirrored); used by the 2026-12 fixer runs |
 | `viewer_saved/` | Settings saved from the Lab (full profiles, one YAML each); see its `index.md` |
 | `legacy/` | **Legacy.** Configs in the deprecated `AugmentationPipeline` format |
 | `index.md` | This index |

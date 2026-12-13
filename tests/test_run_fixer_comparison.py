@@ -164,3 +164,29 @@ def test_load_right_handed_mirrors_only_left_handed_signers(tmp_path):
     assert len(plain) == len(mirrored)
     assert not np.allclose(plain[3].body[16], mirrored[3].body[16])
     assert build_parser().parse_args([]).left_handed == Path("configs/left_handed_signers.yaml")
+
+
+def test_noise_flags_default_off_and_parse():
+    args = build_parser().parse_args([])
+    assert args.noise_scale == 1.0 and not args.persistent_noise and args.noise_drift is None
+    assert not args.no_real
+    args = build_parser().parse_args(["--noise-drift", "0.2", "--persistent-noise"])
+    assert args.noise_drift == 0.2 and args.persistent_noise
+
+
+def test_get_plausibility_calibrates_on_right_handed_clips(tmp_path):
+    from run_fixer_comparison import get_plausibility
+    from test_train_chunk_model import write_clip
+
+    for i in range(2):
+        write_clip(tmp_path / f"c{i}_hands.npz", i)
+    rows = [{"clip_id": "c0", "signer_id": "1"}, {"clip_id": "c1", "signer_id": "2"}]
+
+    def run(lefties, name):
+        args = argparse.Namespace(cache=tmp_path, plausibility=tmp_path / name)
+        return get_plausibility(args, rows, lefties)
+
+    plain, mirrored = run(frozenset(), "a.yaml"), run(frozenset({"1", "2"}), "b.yaml")
+    assert mirrored.meta["right_handed"] is True
+    # mirroring swaps the left and right body landmarks' speed caps
+    np.testing.assert_allclose(mirrored.speed_mps[15], plain.speed_mps[16], rtol=1e-6)

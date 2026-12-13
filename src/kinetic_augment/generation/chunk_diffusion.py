@@ -562,6 +562,7 @@ def sample_chunk(
     energy_fn: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
     guide_scale: float = 0.0,
     noise_scale: float = 1.0,
+    noise: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Normalised chunks (B,H,D) and presence logits (B,H,2) for normalised contexts (B,k,Dc).
 
@@ -569,6 +570,8 @@ def sample_chunk(
     each predicted x0 takes a gradient step: x0 -= guide_scale * d energy / d x0.
     `noise_scale` multiplies the fresh noise added at each reverse step (a sampling temperature):
     1 is standard DDPM; 0 keeps only the starting noise, so samples still differ by seed.
+    `noise` (steps, B, H, D) replaces the random draws: index 0 is the starting noise, index i
+    the noise added at reverse step i. `generator` is then unused.
     """
     model, sched, cfg = bundle.model, bundle.sched, bundle.config
     was_training = model.training
@@ -586,6 +589,7 @@ def sample_chunk(
             energy_fn,
             guide_scale,
             noise_scale,
+            noise,
         )
     finally:
         model.train(was_training)
@@ -603,11 +607,22 @@ def _sample_loop(
     energy_fn,
     guide_scale,
     noise_scale=1.0,
+    noise=None,
 ):
     n, dev = ctx.shape[0], ctx.device
     null = torch.full_like(gloss, model.n_glosses)
     shape = (n, cfg.horizon, TARGET_FRAME_DIM)
-    x = torch.randn(shape, generator=generator, device=dev)
+    if noise is not None and tuple(noise.shape) != (sched.steps,) + shape:
+        raise ValueError(
+            f"noise must have shape {(sched.steps,) + shape}, got {tuple(noise.shape)}"
+        )
+
+    def draw(i):
+        if noise is not None:
+            return noise[i].to(dev)
+        return torch.randn(shape, generator=generator, device=dev)
+
+    x = draw(0)
     v_pred = cfg.prediction == "v"
     for i in reversed(range(sched.steps)):
         step = torch.full((n,), i, dtype=torch.long, device=dev)
@@ -623,8 +638,7 @@ def _sample_loop(
             x0 = x0 - guide_scale * grad
         mean = sched.coef_x0[i] * x0 + sched.coef_xt[i] * x
         if i > 0:
-            noise = torch.randn(shape, generator=generator, device=dev)
-            x = mean + noise_scale * math.sqrt(sched.post_var[i]) * noise
+            x = mean + noise_scale * math.sqrt(sched.post_var[i]) * draw(i)
         else:
             x = mean
     return x, model.presence_logits(ctx, progress)
@@ -674,6 +688,12 @@ class ChunkDiffusionGenerator:
     instead of a fresh one, so a seed's variation stays the same from frame to frame (no
     re-rolled shake) while different seeds still differ. Repeated calls at the same t (fixer B
     re-drawing a frame) get the 2nd, 3rd, ... pattern of the seed, so re-draws still differ.
+
+    With `noise_drift` d in (0, 1], the pattern drifts slowly instead of staying fixed: at each
+    new frame it becomes sqrt(1 - d^2) * previous + d * fresh, which keeps it standard normal.
+    d = 0 is the persistent pattern, d = 1 fresh noise every frame. Re-draws at the same frame
+    use an independent fresh pattern and do not move the drifting one. Overrides
+    `persistent_noise`.
     """
 
     def __init__(
@@ -685,7 +705,10 @@ class ChunkDiffusionGenerator:
         guidance: float = 1.0,
         noise_scale: float = 1.0,
         persistent_noise: bool = False,
+        noise_drift: Optional[float] = None,
     ):
+        if noise_drift is not None and not 0.0 <= noise_drift <= 1.0:
+            raise ValueError(f"noise_drift must be in [0, 1], got {noise_drift}")
         self.b = bundle
         self.cfg = bundle.config
         self.gloss_idx = bundle.glosses.index(gloss)
@@ -693,6 +716,8 @@ class ChunkDiffusionGenerator:
         self.guidance = guidance
         self.noise_scale = noise_scale
         self.persistent_noise = persistent_noise
+        self.noise_drift = noise_drift
+        self._pattern: Optional[torch.Tensor] = None  # drifting noise, (steps, 1, H, D)
         self.seed = seed
         self._attempts: Dict[int, int] = {}
         self.device = next(bundle.model.parameters()).device
@@ -776,7 +801,13 @@ class ChunkDiffusionGenerator:
         ctx = self._context(history)
         gloss = torch.tensor([self.gloss_idx], device=self.device)
         progress = torch.tensor([t / max(self.total_frames, 1)], device=self.device)
-        if self.persistent_noise:
+        noise = None
+        if self.noise_drift is not None:
+            attempt = self._attempts.get(t, 0)
+            self._attempts[t] = attempt + 1
+            noise = self._drift_noise(t, attempt)
+            seed = 0  # unused: the noise is given
+        elif self.persistent_noise:
             attempt = self._attempts.get(t, 0)
             self._attempts[t] = attempt + 1
             seed = (self.seed * 1_000_003 + attempt) % (2**31 - 1)
@@ -785,7 +816,16 @@ class ChunkDiffusionGenerator:
             seed = int(torch.randint(0, 2**31 - 1, (1,), generator=self.rng))
         g = torch.Generator(device=self.device).manual_seed(seed)
         x0, logits = sample_chunk(
-            self.b, ctx, gloss, progress, g, self.guidance, energy_fn, guide_scale, self.noise_scale
+            self.b,
+            ctx,
+            gloss,
+            progress,
+            g,
+            self.guidance,
+            energy_fn,
+            guide_scale,
+            self.noise_scale,
+            noise,
         )
         with torch.no_grad():
             body, hands = self.decode_torch(x0[:, :1].detach().cpu().double(), history)
@@ -801,6 +841,22 @@ class ChunkDiffusionGenerator:
             hand_valid=present,
         )
         return Proposal(frame=frame, damage=None)
+
+    def _fresh(self, t: int, attempt: int) -> torch.Tensor:
+        shape = (self.b.sched.steps, 1, self.cfg.horizon, TARGET_FRAME_DIM)
+        seed = (self.seed * 1_000_003 + t * 1_009 + attempt) % (2**31 - 1)
+        return torch.randn(shape, generator=torch.Generator().manual_seed(seed))
+
+    def _drift_noise(self, t: int, attempt: int) -> torch.Tensor:
+        """Noise for frame t: the drifting pattern on the first call, a fresh one on re-draws."""
+        if attempt > 0:
+            return self._fresh(t, attempt)
+        d = float(self.noise_drift)
+        if self._pattern is None:
+            self._pattern = self._fresh(t, 0)
+        else:
+            self._pattern = math.sqrt(1.0 - d * d) * self._pattern + d * self._fresh(t, 0)
+        return self._pattern
 
     def propose(self, history: List[Frame], t: int) -> Proposal:
         return self._propose(history, t)

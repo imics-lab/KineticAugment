@@ -68,6 +68,25 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--guide-scale", type=float, default=1.0)
     ap.add_argument("--model-dir", default="models")
     ap.add_argument("--left-handed", type=Path, default=Path("configs/left_handed_signers.yaml"))
+    ap.add_argument(
+        "--no-real",
+        action="store_true",
+        help="skip the real-clip reference row (lets parallel runs split the configs)",
+    )
+    ap.add_argument(
+        "--noise-scale", type=float, default=1.0, help="chunk sampler per-step noise multiplier"
+    )
+    ap.add_argument(
+        "--persistent-noise",
+        action="store_true",
+        help="chunk generator reuses one noise pattern per seed every frame",
+    )
+    ap.add_argument(
+        "--noise-drift",
+        type=float,
+        default=None,
+        help="chunk generator drifts its noise pattern by this fresh fraction per frame (0-1)",
+    )
     return ap
 
 
@@ -267,19 +286,20 @@ def windowed_real_check(real, fitter, limits, fps, k, window, seed):
     return checked, flagged
 
 
-def get_plausibility(args, train_rows):
+def get_plausibility(args, train_rows, lefties=frozenset()):
+    """Load the fixer-C limits, or calibrate them on the (right-handed) training clips."""
     from kinetic_augment.body_model.hand_observations import load_hand_clip
-    from kinetic_augment.generation.frames import frames_from_hand_clip
     from kinetic_augment.generation.plausibility import PlausibilityLimits, calibrate_plausibility
 
     if args.plausibility.exists():
         return PlausibilityLimits.load(args.plausibility)
     clips, fps = [], []
     for r in train_rows:
-        c = load_hand_clip(args.cache / f"{r['clip_id']}_hands.npz")
-        clips.append(frames_from_hand_clip(c))
-        fps.append(float(c.fps))
+        path = args.cache / f"{r['clip_id']}_hands.npz"
+        clips.append(load_right_handed(path, r["signer_id"] in lefties))
+        fps.append(float(load_hand_clip(path).fps))
     plaus = calibrate_plausibility(clips, fps)
+    plaus.meta["right_handed"] = True
     args.plausibility.parent.mkdir(parents=True, exist_ok=True)
     plaus.save(args.plausibility)
     print(f"Calibrated plausibility limits on {len(clips)} train clips -> {args.plausibility}")
@@ -326,7 +346,7 @@ def main(argv=None) -> None:
     old = ModelBundle.load(args.old_model) if "old_none" in cfgs else None
     need_new = any(c.startswith("new_") for c in cfgs)
     new = ChunkBundle.load(args.chunk_model) if need_new else None
-    plaus = get_plausibility(args, train_rows) if "new_C" in cfgs or need_new else None
+    plaus = get_plausibility(args, train_rows, lefties) if "new_C" in cfgs or need_new else None
     skeleton = SMPLXSkeleton(args.model_dir)
 
     train_tracks: Dict[str, List[np.ndarray]] = {}
@@ -345,7 +365,8 @@ def main(argv=None) -> None:
         return train_tracks[gloss]
 
     for i, cid in enumerate(ids, 1):
-        todo = [c for c in ["real"] + cfgs if not (args.out / c / f"{cid}.json").exists()]
+        rows_to_run = cfgs if args.no_real else ["real"] + cfgs
+        todo = [c for c in rows_to_run if not (args.out / c / f"{cid}.json").exists()]
         if not todo:
             continue
         clip = load_hand_clip(args.cache / f"{cid}_hands.npz")
@@ -382,7 +403,15 @@ def main(argv=None) -> None:
                 if cfg == "old_none":
                     gen = DiffusionGenerator(old, gloss, seed=seed)
                 else:
-                    gen = ChunkDiffusionGenerator(new, gloss, len(real), seed=seed)
+                    gen = ChunkDiffusionGenerator(
+                        new,
+                        gloss,
+                        len(real),
+                        seed=seed,
+                        noise_scale=args.noise_scale,
+                        persistent_noise=args.persistent_noise,
+                        noise_drift=args.noise_drift,
+                    )
             except ValueError as exc:  # gloss not in the model's vocabulary
                 print(f"[{i}/{len(ids)}] {cid} {cfg}: skipped ({exc})", flush=True)
                 continue

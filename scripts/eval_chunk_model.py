@@ -63,7 +63,7 @@ def _seed_spread(runs):
     return _mean([np.nanmean(d) for d in dists]) if dists else float("nan")
 
 
-def evaluate_set(bundle, items, seeds, noise_scale=1.0, persistent_noise=False):
+def evaluate_set(bundle, items, seeds, noise_scale=1.0, persistent_noise=False, noise_drift=None):
     """items: (gloss, frames) pairs. Returns the metrics dict for one clip set."""
     import torch
 
@@ -100,7 +100,7 @@ def evaluate_set(bundle, items, seeds, noise_scale=1.0, persistent_noise=False):
     for gloss, frames in items:
         real = wrist_path(frames, cfg.k)
         runs = [
-            free_run(bundle, gloss, frames, cfg.k, s, noise_scale, persistent_noise)
+            free_run(bundle, gloss, frames, cfg.k, s, noise_scale, persistent_noise, noise_drift)
             for s in range(seeds)
         ]
         if real > 0:
@@ -108,7 +108,14 @@ def evaluate_set(bundle, items, seeds, noise_scale=1.0, persistent_noise=False):
         spreads.append(_seed_spread(runs))
         jumps.append(
             first_frame_jump(
-                bundle, gloss, frames, cfg.k, tuple(range(seeds)), noise_scale, persistent_noise
+                bundle,
+                gloss,
+                frames,
+                cfg.k,
+                tuple(range(seeds)),
+                noise_scale,
+                persistent_noise,
+                noise_drift,
             )
         )
         steps_real.append(real_step(frames, cfg.k))
@@ -135,6 +142,7 @@ def evaluate_set(bundle, items, seeds, noise_scale=1.0, persistent_noise=False):
         finger_turn={"real": turn_real, "generated": turn_gen},
         noise_scale=noise_scale,
         persistent_noise=persistent_noise,
+        noise_drift=noise_drift,
     )
     lo, hi = CALIBRATION_RANGE
     first = (
@@ -170,6 +178,12 @@ def main(argv=None) -> None:
         "--persistent-noise",
         action="store_true",
         help="free runs reuse one noise pattern per seed every frame (chunk scores unaffected)",
+    )
+    ap.add_argument(
+        "--noise-drift",
+        type=float,
+        default=None,
+        help="free runs drift the noise pattern by this fresh fraction per frame (0-1)",
     )
     args = ap.parse_args(argv)
 
@@ -222,7 +236,9 @@ def main(argv=None) -> None:
     for path in args.models:
         bundle = ChunkBundle.load(path)
         res = {
-            name: evaluate_set(bundle, items, args.seeds, args.noise_scale, args.persistent_noise)
+            name: evaluate_set(
+                bundle, items, args.seeds, args.noise_scale, args.persistent_noise, args.noise_drift
+            )
             for name, items in sets.items()
         }
         res["n_clips"] = {name: len(items) for name, items in sets.items()}
@@ -233,7 +249,7 @@ def main(argv=None) -> None:
 
     print(
         f"criteria: {CRITERIA}; sampler noise scale {args.noise_scale}, "
-        f"persistent noise {args.persistent_noise}"
+        f"persistent noise {args.persistent_noise}, noise drift {args.noise_drift}"
     )
     print(f"clips per signer: {signers}")
     head = f"{'model':32s} {'set':14s} {'n':>3s} {'sens0':>6s} {'sens20':>6s} {'sens40':>6s} "

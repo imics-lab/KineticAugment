@@ -582,3 +582,39 @@ def test_persistent_noise_reuses_pattern_per_frame_but_redraws_differ():
     again.propose(hist, 6)
     np.testing.assert_allclose(again.propose(hist, 7).frame.body, later.body)
     assert not np.allclose(gen(4).propose(hist, 6).frame.body, first.body)  # seeds differ
+
+
+def test_sample_chunk_uses_given_noise():
+    b, data = _bundle()
+    batch = _batch(b, data, torch.arange(1))
+    ctx, gloss, progress = batch["ctx"], batch["gloss"], batch["progress"]
+    shape = (b.sched.steps, 1, b.config.horizon, TARGET_FRAME_DIM)
+    noise = torch.randn(shape, generator=torch.Generator().manual_seed(0))
+    x1, _ = sample_chunk(b, ctx, gloss, progress, torch.Generator().manual_seed(1), noise=noise)
+    x2, _ = sample_chunk(b, ctx, gloss, progress, torch.Generator().manual_seed(2), noise=noise)
+    torch.testing.assert_close(x1, x2)
+    with pytest.raises(ValueError):
+        sample_chunk(b, ctx, gloss, progress, noise=noise[:, :, :1])
+
+
+def test_noise_drift_pattern_moves_slowly_and_redraws_are_fresh():
+    b, _ = _bundle()
+    hist = _clip(n=6)
+    g = ChunkDiffusionGenerator(b, "a", total_frames=20, seed=3, noise_drift=0.2)
+    g.propose(hist, 6)
+    p6 = g._pattern.clone()
+    redraw = g.propose(hist, 6)  # a re-draw does not move the drifting pattern
+    torch.testing.assert_close(g._pattern, p6)
+    assert redraw is not None
+    g.propose(hist, 7)
+    p7 = g._pattern
+    corr = torch.corrcoef(torch.stack([p6.flatten(), p7.flatten()]))[0, 1]
+    assert 0.95 < float(corr) < 0.995  # sqrt(1 - 0.2^2) = 0.98
+    assert abs(float(p7.std()) - 1.0) < 0.05  # stays standard normal
+    zero = ChunkDiffusionGenerator(b, "a", total_frames=20, seed=3, noise_drift=0.0)
+    zero.propose(hist, 6)
+    q6 = zero._pattern.clone()
+    zero.propose(hist, 7)
+    torch.testing.assert_close(zero._pattern, q6)  # d = 0 is a fixed pattern
+    with pytest.raises(ValueError):
+        ChunkDiffusionGenerator(b, "a", total_frames=20, noise_drift=1.5)
