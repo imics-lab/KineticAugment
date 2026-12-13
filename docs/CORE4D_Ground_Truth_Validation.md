@@ -33,7 +33,7 @@ What was scored (GT, BODY):
 | Views selected (2 per sequence) | 32 |
 | Views scored | 31 (one view, `20231030_044_c2_p1`, is excluded: 198 of 199 frames are the wrong person) |
 | Frames in the 32 views | 5320 |
-| Frames scored for body error | 4498 |
+| Frames scored for body error | 4498 (4667 unflagged, minus 169 with no usable MediaPipe output, presumed; the contact scores use 4666) |
 | Frames flagged wrong-person | 653 (12.3%), in 10 of 32 views |
 
 Caveats that matter for every table:
@@ -93,7 +93,7 @@ Reading:
 - **The fit adds little.** Full mode gains 12 mm on pooled P8 root-relative (165 against 177) and loses
   5 mm on P12 (190 against 185). It does not reduce the error of its own input.
 - **Most of the input error is global orientation, not pose.** Removing the per-frame rotation takes
-  MediaPipe P8 from 177 to 108 mm, so about 69 mm is orientation. The median rotation angle of MediaPipe world
+  MediaPipe P8 from 177 to 108 mm, so up to about 69 mm is orientation (an oracle: the rotation is removed per frame using GT). The median rotation angle of MediaPipe world
   against GT is 22.9 degrees (range 10.8 to 44.3 over 31 views). Full mode is further off: 26.5 degrees.
 - What remains (108 to 130 mm rotation-only, 93 to 110 mm PA) is the pose error of the input.
 - Head and feet are the worst joints (232 and 339 mm root-relative), as they are least observed.
@@ -194,10 +194,13 @@ relative residual over a constant-depth baseline. Common frames (2717) are those
 | (b) GT body, affine | 0.69 | 0.41 | 62.9 |
 | (c) GT body, metric `1/(a*inv+b)` | 0.69 | 0.40 | 63.5 |
 
-Reading: replacing the fitted body by the GT body lifts the gain only from 0.29 to 0.41. So the fit's z error
-costs something but most of the weakness is Depth Anything itself: relative depth is not affine-consistent with
-true depth on a person. The metric form is no better. This answers the ETRI question of whether the depth model
-or the fit's z was at fault: both, with the depth model the larger share.
+Reading: replacing the fitted body by the GT body lifts the gain only from 0.29 to 0.41, and a version with the GT
+body shifted in time gives 0.36 (`b_shifted_gt_body_affine`), so the GT gain depends on how well the GT mesh sits on
+the image (silhouette IoU 0.53 to 0.60). Even with GT z the gain is 0.36 to 0.41, so Depth Anything's relative depth
+is clearly not affine-consistent with true depth on a person; the metric form is no better. For the ETRI question
+of the depth model or the fit's z: the fit's z costs at most 0.07 to 0.12 of gain, and the depth model costs at
+least as much (and likely more, since the GT figure is itself depressed by misregistration). The numbers do not
+give a share.
 
 ### Centre error
 
@@ -223,9 +226,13 @@ Lateral against depth split (R3, `o4fb`, root-relative medians, mm):
 | contact | 221 | -351 |
 | no contact | 582 | -547 |
 
-On contact frames about 60% of the 3D error is depth. The prediction sits nearer the camera because the visible
+On contact frames depth is the larger part of the error (351 mm of z against 221 mm lateral; 351 / (221 + 351) is
+61%, a rough share, not a decomposition of the 3D error). The prediction sits nearer the camera because the visible
 front surface lies about half an object depth in front of the GT box centre (the file's own note), plus the fit's root z
-error. Lateral error alone, 221 mm, is still above the 150 mm bar. A control that skips the fit entirely (mask
+error. Lateral error alone, 221 mm, is still above the 150 mm bar. That lateral figure is the camera-frame x and y of a
+box fitted to the depth-lifted cloud, so it contains the perspective effect of the z error and the fit's root error;
+treat it as an upper bound for lifted x,y. Image-plane error (pixels, or lateral error using GT depth) was not
+measured. A control that skips the fit entirely (mask
 lifted with GT intrinsics and the metric depth fit, camera frame) has a median error of 780 mm on all frames and
 503 mm on contact frames (`r2_gtk_camera_frame`), so the Depth Anything lift is itself about 0.5 m off.
 
@@ -306,34 +313,47 @@ CORE4D differs from ETRI (two people, large rigid objects, oracle crop), so thes
 ETRI's conclusions survive ground truth, not proof they hold on ETRI.
 
 **O-1: what is the object (cloth, wiped area, laundry on a rack or in hand).** Leaves open. CORE4D has one rigid
-carried object, so it cannot say what the ETRI object should be. It does confirm the hand-anchoring problem behind
-the question: O1 to O3 are right when the target's hand is on the object and wrong when it is not (O3 IoU 0.85
-against 0.00). Whatever the owner picks as the object, the tracks need a "hand is on it" gate.
+carried object, so it cannot say what the ETRI object should be. It shows that the O1 to O3 verdict depends on who holds
+the object: O3 IoU is 0.85 when the target's hand is on it and 0.00 when it is not. A "no contact" frame here often
+has the partner carrying the object while the target's hand is on something small, a case that cannot occur in ETRI
+(one person, the object is always that hand's object). `metrics.json` cannot separate "held by nobody" from "held by
+the partner only", so the gate claim is limited: a hand-on-object gate is needed only if another person or a
+distractor can hold the object. ETRI's own failure was Hands23 returning the person as the object, which CORE4D does
+not test.
 
-**O-2: O3 against O4 masks.** Overturns O4 as the primary mask. ETRI preferred O4 because it leaked less. On
-GT it does leak less (0.18 against 0.36 on contact frames) but it misses the object: IoU 0.15 and recall 0.71 even
-under contact, against O3's 0.85 and 0.98. The negative points and person filter remove object together with
-body. O3 with a contact gate is the better mask on these data. The draped-garment question stays open.
+**O-2: O3 against O4 masks.** Overturns O4 as the primary mask for large rigid carried objects; the ETRI garment case
+is open. ETRI preferred O4 because it leaked less. On GT it does leak less (0.18 against 0.36 on contact frames) but it
+misses the object: IoU 0.15 and recall 0.71 even under contact, against O3's 0.85 and 0.98. The negative points and
+person filter remove object together with body, and CORE4D objects are large boxes held in front of the body. ETRI
+clips are deformable cloth and laundry that overlap the body, where body overlap is the dominant failure and where O3
+itself leaked 0.65 on ETRI's only rigid clip. O3's own GT body leak here is 0.36 on contact frames and 0.63 on all
+frames. Needs a check on ETRI-like objects.
 
 **B-1: head clamp and smoothing.** Splits. The head clamp (B2) is confirmed safe and found inert: it touched 140
 frames and the head error moved from 232.37 to 232.38 mm, so ETRI's "cheap and safe where it fires" holds but
-there is no measured benefit (the sunk-head case of ETRI clip 24 was not present). Smoothing is overturned as a
-worry: ETRI measured the cost against its own noisy input and saw +5 to +27 mm; against GT, Savitzky-Golay lowers
-root-relative error by 1.0 mm and acceleration error from 8.48 to 3.44 m/s^2, and one-euro costs only +0.18 mm. The
-smoothed side looks better, not laggier, in these data. Caveat: the review videos for B1 are on wrong-person-heavy
-views.
+there is no measured benefit (ETRI's sunk-head case, clip 24, is unmeasured here). On smoothing, CORE4D addresses ETRI's
+worry only for body joints at about 15 fps. ETRI measured cost against its own noisy input (+5 to +27 mm). Against GT,
+Savitzky-Golay lowers pooled P22 root-relative error by 1.0 mm and acceleration error from 8.48 to 3.44 m/s^2, and
+one-euro costs +0.18 mm. The arms group shows no extra error (root-relative 210.1 mm unsmoothed, 209.4 Savitzky-Golay,
+211.9 one-euro; rotation-only 111.1, 110.2, 110.7). At a baseline error near 190 mm a 1 mm change is noise. ETRI's real
+costs were elsewhere: hands (clip 29, 8.3 to 21.8 mm with Savitzky-Golay) and leg-floor penetration (clip 10, 17 mm raw
+to 81 to 83 mm smoothed). CORE4D scores body joints only, with no fingers and no floor measure, so those costs are
+untested here. Caveat: the review videos for B1 are on wrong-person-heavy views and are not evidence.
 
-**R-1: does the box track the object well enough for rough x and y, z not trusted.** Confirms the z half,
-weakens the x,y half. Depth-derived z is wrong, as ETRI said (signed z -351 mm on contact frames, mostly
-front-surface bias; the depth fit gains 0.29 to 0.41 over constant depth). The x,y claim holds only loosely:
-lateral error is 221 mm on contact frames and 582 mm without contact, above the 150 mm bar. R3 size is 47%
-off on contact frames. ETRI's R3 reprojection IoU was circular, and this is the real test: R3 fails.
+**R-1: does the box track the object well enough for rough x and y, z not trusted.** Confirms the z half; the x,y
+half is not tested. Depth-derived z is wrong, as ETRI said (signed z -351 mm on contact frames, mostly front-surface
+bias; the depth fit gains 0.29 to 0.41 over constant depth). The only x,y number is the lateral error of the
+depth-lifted box, 221 mm on contact frames and 582 mm without contact, above the 150 mm bar; it includes the z error's
+perspective effect, so it is an upper bound for lifted x,y. ETRI's recommendation was image-plane x,y from the mask,
+and image-plane accuracy was not measured. R3 size is 47% off on contact frames. ETRI's R3 reprojection IoU was
+circular; the 3D test fails.
 
-**C-1: is the hand on the object in the disputed 6 s, and is the flicker acceptable.** Confirms the ETRI position
-to report C1 and not fuse, and answers "flicker acceptable" with no. C1 is the best single flag (F1 0.51, kappa
+**C-1: is the hand on the object in the disputed 6 s, and is the flicker acceptable.** Partly overturns. ETRI
+recommended C1 and C2 side by side and not fusing; CORE4D confirms C1 alone and drops C2 (kappa -0.06). It answers
+"flicker acceptable" with no. C1 is the best single flag (F1 0.51, kappa
 0.22) but flickers (165 windows for 63 GT windows) and gives false positives on 35% of GT-no-contact frames (2160 of 6234). The C4 fusion that ETRI
 could not validate is worse than C1 (F1 0.40, kappa 0.09 against 0.51 and 0.22), so fusing C1, C2 and C3 hurts.
-C3 does reduce to mask overlap: its kappa is 0.11 whatever the threshold.
+C3 performs like the mask-overlap baseline (F1 0.37, kappa 0.09 against C3's 0.40 and 0.11).
 
 **The 10 mm arm bar.** Confirms the number, overturns its use as a quality gate. Against the MediaPipe input
 full mode is 12.8 mm worse than arms mode, so the bar is exceeded as on ETRI clips 1, 24 and 29. Against GT, full
@@ -346,12 +366,15 @@ degrees median against GT), not arm drift.
 Each choice is backed by the numbers above, and each says where it is untested.
 
 **Objects.**
-- Use O3 (SAM 2 masks prompted by Hands23 boxes), only on frames where the hand is likely on the object. With a
-  GT contact gate O3 reaches median IoU 0.85 (works); without a gate it is 0.04 and 93% of invisible-object frames
-  still get an output. Not tested end to end: the practical gate would be C1, whose precision is only 0.46.
-- Drop O4 as primary: IoU 0.15 under contact.
-- For location, take x and y from the mask (R3 lateral 221 mm on contact frames, so about 0.2 m of slack) and do not
-  trust any depth-lifted z (R2 is 480 mm, the GT-intrinsics control is 503 mm). Do not assume the object is rigid in
+- Use O3 (SAM 2 masks prompted by Hands23 boxes). On CORE4D a gate on "target's hand on the object" matters because
+  the partner can hold the object; with a GT contact gate O3 reaches median IoU 0.85 (works); without a gate it is
+  0.04 and 93% of invisible-object frames still get an output. Not tested end to end: the practical gate would be C1,
+  whose precision is only 0.46. Whether a gate is needed on one-person ETRI clips is open.
+- Caveat: O3 leaks onto the body (GT body leak 0.36 on contact frames, 0.63 on all frames).
+- Drop O4 as primary for large rigid objects (IoU 0.15 under contact); ETRI's garments are not tested.
+- For location, image-plane x and y from the mask is untested here (no image-plane error was measured; the depth-lifted
+  lateral error is 221 mm on contact frames, an upper bound). Do not trust any depth-lifted z (R2 is 480 mm, the
+  GT-intrinsics control is 503 mm). Do not assume the object is rigid in
   the wrist frame (R4 translation drift 187 mm against GT 45 mm; upper bound).
 - Take object size from a model or prior, not from R3 (size error 0.47 on contact frames).
 
@@ -360,13 +383,15 @@ Each choice is backed by the numbers above, and each says where it is untested.
   `object_contact` (C1) alone as a soft cue (recall 0.59, precision 0.46), and say so.
 - Do not fuse C1, C2, C3 (C4 kappa 0.09). Drop C2 (kappa -0.06) and C3-3D (recall 0.14).
 - Treat C1 windows as unreliable in length (62% of GT windows found, 76% of C1 windows false); timing of the
-  windows that do match is unbiased (onset median 0, offset +2 frames).
+  windows that do match has no systematic bias (onset median 0, offset +2 frames) but is loose (median absolute onset
+  error 13 frames over 39 matched windows).
 
 **Body.**
 - Keep the full fit only for pose that is judged by eye; its numbers are not better than MediaPipe's (P12 190 against
-  185 mm). If one correction is used, use B1 Savitzky-Golay: -1.0 mm and acceleration error 8.48 to 3.44 m/s^2.
+  185 mm). If one correction is used, use B1 Savitzky-Golay on body joints: -1.0 mm and acceleration error 8.48 to 3.44 m/s^2
+  (hand and floor-penetration costs seen on ETRI are untested here).
 - Skip B2 (no effect, fails) and B3 (0.7 mm of 17.8 mm skate; nominal).
-- The largest recoverable error is global orientation (about 69 mm of 177 on P8; median 22.9 degrees). Fixing
+- The largest error component is global orientation (an upper bound of about 69 mm of 177 on P8; median 22.9 degrees). Fixing
   orientation is worth more than any of B1 to B3.
 - Screen for the wrong person before any of this: 12.3% of crops lock onto the partner, even with an oracle crop.
 
