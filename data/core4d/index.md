@@ -20,7 +20,7 @@ Hugging Face `leolyliu/CORE4D`. Everything here except this index is git-ignored
 | `experiments/hands23/` | `<view>_RGB_hands23.json` Hands23 boxes (full-frame normalised, stride in each file) (`scripts/core4d/run_hands23.py`) |
 | `experiments/depth/` | `<view>_depth.npz` (`inv_depth` (T,270,480) float16, `frames`) and `metrics.json` (`scripts/core4d/depth_maps.py`) |
 | `experiments/objects/` | `<view>_body_sil.npz`, `<view>_tracks.npz` (O1 to O4), `metrics.json` (keys `pooled`, `pooled_by_set` all/contact/no_contact, per-view `by_set`, `owner_review`, `views_unranked`), `review_best_*.mp4`, `review_worst_*.mp4` (`scripts/core4d/object_*.py`) |
-| `experiments/objects3d/` | `<view>_objects3d.npz` (dense per-frame arrays, keys `al_<a|b|c|bs|cs>_*` depth fits, `<var>_<side>_*` representations with var `o4fb` or `o3`, `gt_centre`, `gt_root`, `fit_root`, `gt_contact`, `gt_shift_px`), `<view>_objects3d.json` (per-track drift), `metrics.json`, `<view>_turntable.jpg`, `<view>_objects3d.mp4` for 4 views (`scripts/core4d/object_3d.py`) |
+| `experiments/objects3d/` | `<view>_objects3d.npz` (dense per-frame arrays, keys `al_<a|b|c|bs|cs>_*` depth fits, `<var>_<side>_*` representations with var `o4fb` or `o3`, `gt_centre`, `gt_root`, `fit_root`, `gt_contact`, `gt_shift_px`), `<view>_objects3d.json` (per-track drift), `metrics.json` (adds `centre_error_decomposition` lateral/z split, `r4_drift.paired_tracks` and `ratio_is_upper_bound`, `depth_alignment.gt_registration_note`), `<view>_turntable.jpg`, `<view>_objects3d.mp4` for 4 views (`scripts/core4d/object_3d.py`) |
 | `experiments/logs/` | Run logs |
 | `index.md` | This index |
 

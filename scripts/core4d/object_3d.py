@@ -392,6 +392,13 @@ def _pct(x, q):
     return float(np.percentile(x, q)) if len(x) else None
 
 
+def stat3(x):
+    """median, p10, p90 of the finite values (signed quantities)."""
+    x = np.asarray(x, float)
+    x = x[np.isfinite(x)]
+    return {"n": int(len(x)), "median": _pct(x, 50), "p10": _pct(x, 10), "p90": _pct(x, 90)}
+
+
 def stat(x):
     x = np.asarray(x, float)
     x = x[np.isfinite(x)]
@@ -414,6 +421,8 @@ def view_errors(z, var, side):
     for name, pred in cen.items():
         ab, rel = cd.centre_errors(pred, z["gt_centre"], z["fit_root"], z["gt_root"])
         out[name + "_abs"], out[name + "_rel"] = ab, rel
+        for k, v in cd.error_components(pred, z["gt_centre"], z["fit_root"], z["gt_root"]).items():
+            out[f"{name}_{k}"] = v
     out["r2gtk_abs"], _ = cd.centre_errors(z[pre + "r2_gtk"], z["gt_centre"])
     # R3 size (needs the box half extents)
     out["r3_size"] = cd.size_error(z[pre + "sbox_half"], z["obj_extents"])
@@ -514,6 +523,8 @@ def pool(root):
                 for name in ("r1", "r2", "r3", "r3cyl", "r4"):
                     for fs in FS:
                         sel = e[fs]
+                        for comp in ("lateral_abs", "z_abs", "lateral_rel", "z_rel"):
+                            acc.setdefault((name, fs, comp), []).append(e[f"{name}_{comp}"][sel])
                         for kind in ("abs", "rel"):
                             acc.setdefault((name, fs, kind), []).append(e[f"{name}_{kind}"][sel])
                             per_view_med.setdefault((name, fs, kind), []).append(
@@ -546,6 +557,27 @@ def pool(root):
                     ]
                     d[kind]["per_view_median_of_medians"] = float(np.median(pv)) if pv else None
                 block["centre_error"][name][fs] = d
+        block["centre_error_decomposition"] = {
+            "note": (
+                "Diagnostic only (verdicts use the 3D root-relative centre error). lateral = norm of"
+                " the camera-frame x,y error; z = signed camera-frame depth error (pred - GT,"
+                " negative = nearer the camera than the GT box centre). The visible front surface"
+                " of an object lies about half its depth in front of the GT box centre, so a"
+                " negative z median is largely a definitional front-surface bias. mm."
+            )
+        }
+        for name in ("r1", "r2", "r3", "r3cyl", "r4"):
+            block["centre_error_decomposition"][name] = {
+                fs: {
+                    comp: (
+                        stat(np.concatenate(acc[(name, fs, comp)]))
+                        if comp.startswith("lateral")
+                        else stat3(np.concatenate(acc[(name, fs, comp)]))
+                    )
+                    for comp in ("lateral_abs", "z_abs", "lateral_rel", "z_rel")
+                }
+                for fs in FS
+            }
         block["centre_error"]["r2_gtk_camera_frame"] = {
             fs: stat(np.concatenate(acc[("r2gtk", fs, "abs")])) for fs in FS
         }
@@ -566,6 +598,46 @@ def pool(root):
             "r4_on_gt_contact_frames": pooled_drift["r4_gtc"],
             "gt_on_gt_contact_frames": pooled_drift["gt_gtc"],
         }
+        paired = {}
+        for tag, ka, kb in (
+            ("hands23_grasp", "r4_inhand23_grasp", "gt_inhand23_grasp"),
+            ("gt_contact", "r4_gt_contact", "gt_gt_contact"),
+        ):
+            pr = [
+                (t[ka], t[kb])
+                for v in views
+                for side in SIDES
+                for t in json.loads((outd / f"{v['id']}_objects3d.json").read_text())[
+                    f"{var}/{side}"
+                ]["tracks"]
+                if t.get(ka) and t.get(kb)
+            ]
+            tr4 = np.array([a["trans_std_mm"] for a, _ in pr])
+            tgt = np.array([b["trans_std_mm"] for _, b in pr])
+            rr4 = np.array([a["rot_std_deg"] for a, _ in pr])
+            rgt = np.array([b["rot_std_deg"] for _, b in pr])
+            paired[tag] = {
+                "n_tracks": len(pr),
+                "median_frames_r4": _pct([a["n"] for a, _ in pr], 50),
+                "median_frames_gt": _pct([b["n"] for _, b in pr], 50),
+                "median_per_track_trans_ratio_r4_over_gt": _pct(tr4 / np.maximum(tgt, 1e-6), 50),
+                "median_per_track_rot_ratio_r4_over_gt": _pct(rr4 / np.maximum(rgt, 1e-6), 50),
+                "median_per_track_trans_excess_mm": _pct(tr4 - tgt, 50),
+                "median_per_track_rot_excess_deg": _pct(rr4 - rgt, 50),
+            }
+        block["r4_drift"]["paired_tracks"] = paired
+        block["r4_drift"]["note"] = (
+            "R4 and GT drift use the same tracks, the same selected frames (min 5 frames) and the"
+            " same statistic (std of the object translation / rotation in the wrist frame,"
+            " object3d.rigidity). They are NOT identical in two ways that only inflate R4: (1) the"
+            " R4 object rotation is the PCA-aligned box axes (sign/axis ambiguity) whereas GT uses"
+            " the true model rotation, and (2) R4 uses the fitted wrist pose (wrist rotation is"
+            " unobserved, fit z error 0.1-0.2 m) whereas GT uses the GT wrist. The R4/GT ratio is"
+            " therefore an UPPER BOUND on R4's own non-rigidity. Removing (1) and (2) needs the"
+            " per-frame wrist poses and box axes, which are not stored, so it would need a"
+            " per-view refit."
+        )
+        block["r4_drift"]["ratio_is_upper_bound"] = True
         verd = {}
         for fs in ("all", "contact"):
             sz = block["r3_size_error"][fs]["median"]
@@ -578,6 +650,12 @@ def pool(root):
                 }
         block["verdicts"] = verd
         metrics["variants"][var] = block
+    metrics["depth_alignment"]["gt_registration_note"] = (
+        "GT silhouette vs GT person mask IoU is 0.53 to 0.60 (independent re-projection, 4 views),"
+        " peaking at motion-frame offset 0 (e.g. 0.534 at 0 vs 0.509 at -3 and 0.453 at +3);"
+        " the GT rendering is registered, the residual is mesh-vs-mask detail (occlusion, hands,"
+        " mocap error). The *_shifted variants are a sensitivity check only."
+    )
     metrics["rules"] = (
         "works: median root-relative centre error <= 150 mm and (R3) median size error <= 30%; "
         "fails: median > 300 mm; else needs owner review. Verdict sets: all (not flagged) and contact "

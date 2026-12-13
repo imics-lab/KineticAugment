@@ -83,6 +83,29 @@ def centre_errors(pred, gt, pred_root=None, gt_root=None) -> Tuple[np.ndarray, n
     return absolute, np.linalg.norm(rel, axis=-1) * 1000.0
 
 
+def error_components(pred, gt, pred_root=None, gt_root=None):
+    """Per-frame lateral (x, y camera-frame norm, mm) and signed z (pred - gt, mm, positive =
+    farther from the camera) error, absolute and root-relative. Returns a dict with keys
+    ``lateral_abs``, ``z_abs``, ``lateral_rel``, ``z_rel`` (the ``_rel`` arrays are NaN without
+    roots). Same inputs and NaN rules as ``centre_errors``."""
+    pred, gt = np.asarray(pred, float), np.asarray(gt, float)
+
+    def split(d):
+        return np.linalg.norm(d[..., :2], axis=-1) * 1000.0, d[..., 2] * 1000.0
+
+    out = {}
+    out["lateral_abs"], out["z_abs"] = split(pred - gt)
+    if pred_root is None or gt_root is None:
+        out["lateral_rel"], out["z_rel"] = np.full_like(out["z_abs"], np.nan), np.full_like(
+            out["z_abs"], np.nan
+        )
+    else:
+        out["lateral_rel"], out["z_rel"] = split(
+            (pred - np.asarray(pred_root, float)) - (gt - np.asarray(gt_root, float))
+        )
+    return out
+
+
 def size_error(half, extents) -> np.ndarray:
     """Per-frame mean relative error of the sorted box dimensions (2 * half) against the sorted GT
     extents. ``half`` is (n, 3) (NaN rows allowed), ``extents`` (3,)."""

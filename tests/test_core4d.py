@@ -443,3 +443,20 @@ def test_verdict_3d_rules():
     assert cd.verdict_3d(200.0, 0.1) == "needs owner review"
     assert cd.verdict_3d(350.0, 0.1) == "fails"
     assert cd.verdict_3d(float("nan"), 0.1) == "needs owner review"
+
+
+def test_error_components_split_lateral_and_signed_z():
+    gt = np.array([[0.0, 0.0, 3.0], [1.0, 1.0, 3.0]])
+    pred = gt + np.array([[0.3, 0.4, -0.5], [0.0, 0.0, 0.2]])
+    c = cd.error_components(pred, gt)
+    assert np.allclose(c["lateral_abs"], [500.0, 0.0])
+    assert np.allclose(c["z_abs"], [-500.0, 200.0])
+    assert np.isnan(c["z_rel"]).all()
+    # a common root offset on the prediction cancels in the root-relative components
+    c2 = cd.error_components(pred + [2, 2, 2], gt, pred_root=[2, 2, 2], gt_root=[0, 0, 0])
+    assert np.allclose(c2["lateral_rel"], c["lateral_abs"])
+    assert np.allclose(c2["z_rel"], c["z_abs"])
+    assert np.allclose(c2["z_abs"], c["z_abs"] + 2000.0)
+    # consistency with centre_errors
+    ab, _ = cd.centre_errors(pred, gt)
+    assert np.allclose(np.hypot(c["lateral_abs"], c["z_abs"]), ab)
