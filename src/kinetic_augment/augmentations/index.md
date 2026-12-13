@@ -29,4 +29,5 @@
 | `etri.py` | ETRI-Activity3D full-body round trip: loader, `build_etri_clip` (contact windows and per-frame camera attached), per-group read-back errors, `<n>_full.npz` cache and the full-vs-arms report |
 | `core4d.py` | Model-free CORE4D helpers: sequence and camera loader, projection, hand vertex ids, surface densification, contact distance, root-relative and Procrustes MPJPE, oracle crop track and crop-to-frame mapping, wrong-person flags, MediaPipe-to-SMPL-X joint map |
 | `core4d_depth.py` | CORE4D 3D-object helpers: GT z-buffer render in the camera frame, metric inverse-depth fit, depth-alignment gain, centre and box-size errors, hand-to-object relative pose and drift, Task 4 verdict rule |
+| `core4d_contact.py` | CORE4D contact-scoring helpers: window runs, IoU and one-to-one matching with onset/offset errors, confusion counts, pooled P/R/F1/kappa, Task 5 verdict rule |
 | `index.md` | This index |

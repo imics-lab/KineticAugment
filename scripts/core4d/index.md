@@ -15,4 +15,5 @@ under `data/core4d/experiments/` and are never committed.
 | `object_tracks.py` | O1 to O4 per view (`.venv-objects`), importing the ETRI `object_tracks.py` logic with CORE4D frame alignment |
 | `object_scores.py` | Scores O1 to O4 against GT masks (IoU, recall, false output, GT body leak), proxy-vs-GT leak correlation, verdicts, review MP4s |
 | `object_3d.py` | R1 to R4 and depth alignment (a fitted body, b GT body, c metric, plus GT-registration-shifted b and c) against the GT object pose, for O4-with-O3-fallback and O3-only masks; imports the ETRI `object_3d.py`; turntables and MP4s |
+| `contact_methods.py` | C1 to C4-alt on CORE4D (imports the ETRI `contact_methods.py`, mask variants O4-with-O3-fallback and O3-only) scored against GT hand-to-object contact: P/R/F1/kappa, window IoU, onset/offset errors, C3 and GT-threshold sweeps, Hands23 class confusion, timeline PNGs and disputed-view MP4s |
 | `index.md` | This index |

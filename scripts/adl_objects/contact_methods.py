@@ -135,13 +135,39 @@ def anatomical_labels(match, wrist_side, label_has, t):
     return out
 
 
+def hand_vertices(fit, skeleton, vids):
+    """{side: (T, n_verts, 3)} SMPL-X hand vertices of the fit, per frame."""
+    T = len(fit["rotations"])
+    hand_v = {s: np.full((T, len(vids[s]), 3), np.nan, np.float32) for s in (0, 1)}
+    for t in range(T):
+        mesh = pose_mesh(skeleton, fit["rotations"][t], fit["betas"], fit["transl"][t])
+        v = np.asarray(mesh.vertices, np.float32)
+        for s in (0, 1):
+            hand_v[s][t] = v[vids[s]]
+    return hand_v
+
+
 def run_clip(clip, skeleton, vids):
     fit = np.load(DATA / f"cache/{clip}_full.npz")
     tr = np.load(DATA / f"experiments/objects/{clip}_tracks.npz")
     o3d = np.load(DATA / f"experiments/objects3d/{clip}_objects3d.npz")
     T = len(fit["rotations"])
-    fps = float(fit["fps"])
     box, lab_of, match, (fw, fh) = load_hands23(clip, fit, T)
+    h23 = json.loads((DATA / f"hands23/{clip}_RGB_hands23.json").read_text())
+    hand_v = hand_vertices(fit, skeleton, vids)
+    return compute_methods(fit, tr, o3d, h23, hand_v, box, lab_of, match, (fw, fh))
+
+
+def compute_methods(fit, tr, o3d, h23, hand_v, box, lab_of, match, frame_wh):
+    """The per-frame C1 to C4-alt flags from already loaded inputs (shared with scripts/core4d).
+
+    ``tr`` needs ``<side>_o4_{has_mask,track_id,mask_packed}`` and ``<side>_o2f``; ``o3d`` needs
+    ``<side>_o4_{wrist_side,valid,cloud}``; ``h23`` is the Hands23 JSON; ``hand_v`` is from
+    ``hand_vertices``.
+    """
+    T = len(fit["rotations"])
+    fps = float(fit["fps"])
+    fw, fh = frame_wh
     cam_s, cam_fs, cam_off = fit["camera_scale"], fit["camera_frame_scale"], fit["camera_offset"]
     # O4 masks and O2 boxes per Hands23 label, short tracks dropped (R7)
     masks, mask_ok, o2_ok, o2 = {}, {}, {}, {}
@@ -157,15 +183,6 @@ def run_clip(clip, skeleton, vids):
         wrist_side[lab] = o3d[f"{name}_o4_wrist_side"].astype(int)
     # per frame: which label tracks have a usable mask, and the mesh hand vertices
     has_mask = {lab: mask_ok[lab] & masks[lab].any(axis=(1, 2)) for lab in (0, 1)}
-    vids_by_side = vids
-    hand_v = {s: None for s in (0, 1)}
-    for t in range(T):
-        mesh = pose_mesh(skeleton, fit["rotations"][t], fit["betas"], fit["transl"][t])
-        v = np.asarray(mesh.vertices, np.float32)
-        for s in (0, 1):
-            if hand_v[s] is None:
-                hand_v[s] = np.full((T, len(vids_by_side[s]), 3), np.nan, np.float32)
-            hand_v[s][t] = v[vids_by_side[s]]
 
     raw = {m: np.zeros((T, 2), bool) for m in METHODS}
     overlap = np.zeros((T, 2), bool)  # baseline: a hand vertex projects onto a mask pixel
@@ -229,7 +246,6 @@ def run_clip(clip, skeleton, vids):
     wrist_world = np.asarray(fit["pose_world"][:, list(POSE_WRISTS)], float)
     nose = np.asarray(fit["pose_world"][:, 0], float)
     # raw per-frame C1: the Hands23 contact kind per frame (what the windows are built from)
-    h23 = json.loads((DATA / f"hands23/{clip}_RGB_hands23.json").read_text())
     track = ct.build_track(
         h23,
         fit["pose_image"],
