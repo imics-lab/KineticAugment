@@ -561,25 +561,48 @@ def sample_chunk(
     guidance: float = 1.0,
     energy_fn: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
     guide_scale: float = 0.0,
+    noise_scale: float = 1.0,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Normalised chunks (B,H,D) and presence logits (B,H,2) for normalised contexts (B,k,Dc).
 
     guidance > 1 applies classifier-free guidance. With `energy_fn` (normalised x0 -> (B,)),
     each predicted x0 takes a gradient step: x0 -= guide_scale * d energy / d x0.
+    `noise_scale` multiplies the fresh noise added at each reverse step (a sampling temperature):
+    1 is standard DDPM; 0 keeps only the starting noise, so samples still differ by seed.
     """
     model, sched, cfg = bundle.model, bundle.sched, bundle.config
     was_training = model.training
     model.eval()  # sampling never uses dropout; the caller's mode is restored on return
     try:
         return _sample_loop(
-            model, sched, cfg, ctx, gloss, progress, generator, guidance, energy_fn, guide_scale
+            model,
+            sched,
+            cfg,
+            ctx,
+            gloss,
+            progress,
+            generator,
+            guidance,
+            energy_fn,
+            guide_scale,
+            noise_scale,
         )
     finally:
         model.train(was_training)
 
 
 def _sample_loop(
-    model, sched, cfg, ctx, gloss, progress, generator, guidance, energy_fn, guide_scale
+    model,
+    sched,
+    cfg,
+    ctx,
+    gloss,
+    progress,
+    generator,
+    guidance,
+    energy_fn,
+    guide_scale,
+    noise_scale=1.0,
 ):
     n, dev = ctx.shape[0], ctx.device
     null = torch.full_like(gloss, model.n_glosses)
@@ -601,7 +624,7 @@ def _sample_loop(
         mean = sched.coef_x0[i] * x0 + sched.coef_xt[i] * x
         if i > 0:
             noise = torch.randn(shape, generator=generator, device=dev)
-            x = mean + math.sqrt(sched.post_var[i]) * noise
+            x = mean + noise_scale * math.sqrt(sched.post_var[i]) * noise
         else:
             x = mean
     return x, model.presence_logits(ctx, progress)
@@ -644,7 +667,8 @@ class ChunkDiffusionGenerator:
 
     Bone lengths come from the first k frames of the history on the first call and are cached.
     Each call draws a fresh sample (what fixer B needs). Presence uses hysteresis on the chunk's
-    first-frame probability, starting from the last history frame's state.
+    first-frame probability, starting from the last history frame's state. `noise_scale` is the
+    sampler's per-step noise multiplier (see `sample_chunk`).
     """
 
     def __init__(
@@ -654,12 +678,14 @@ class ChunkDiffusionGenerator:
         total_frames: int,
         seed: int = 0,
         guidance: float = 1.0,
+        noise_scale: float = 1.0,
     ):
         self.b = bundle
         self.cfg = bundle.config
         self.gloss_idx = bundle.glosses.index(gloss)
         self.total_frames = total_frames
         self.guidance = guidance
+        self.noise_scale = noise_scale
         self.device = next(bundle.model.parameters()).device
         self.rng = torch.Generator(device="cpu").manual_seed(seed)
         self.lengths: Optional[SeedLengths] = None
@@ -745,7 +771,7 @@ class ChunkDiffusionGenerator:
         seed = int(torch.randint(0, 2**31 - 1, (1,), generator=self.rng))
         g = torch.Generator(device=self.device).manual_seed(seed)
         x0, logits = sample_chunk(
-            self.b, ctx, gloss, progress, g, self.guidance, energy_fn, guide_scale
+            self.b, ctx, gloss, progress, g, self.guidance, energy_fn, guide_scale, self.noise_scale
         )
         with torch.no_grad():
             body, hands = self.decode_torch(x0[:, :1].detach().cpu().double(), history)

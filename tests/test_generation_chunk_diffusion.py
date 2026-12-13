@@ -537,3 +537,30 @@ def test_fit_normalisers_relative_differs():
 def test_stack_clips_mirror_keeps_ref_dirs():
     data = stack_clips([_clip()], [0], CFG.k, CFG.horizon, mirror=True)
     assert data["ref_dirs"].shape == data["tgt_dirs"].shape
+
+
+def test_noise_scale_changes_samples_but_keeps_seed_variety():
+    b, data = _bundle()
+    batch = _batch(b, data, torch.arange(3))
+
+    def run(seed, scale):
+        g = torch.Generator().manual_seed(seed)
+        return sample_chunk(
+            b, batch["ctx"], batch["gloss"], batch["progress"], g, noise_scale=scale
+        )[0]
+
+    cold_a, cold_b = run(1, 0.0), run(2, 0.0)
+    assert not torch.allclose(cold_a, cold_b)  # the starting noise still differs by seed
+    torch.testing.assert_close(cold_a, run(1, 0.0))  # reproducible for a seed
+    assert not torch.allclose(cold_a, run(1, 1.0))  # the per-step noise is really scaled
+    torch.testing.assert_close(run(1, 1.0), run(1, 1.0))
+
+
+def test_generator_passes_noise_scale():
+    b, _ = _bundle()
+    hist = _clip(n=6)
+    full = ChunkDiffusionGenerator(b, "a", total_frames=20, seed=5).propose(hist, 6).frame
+    gen = ChunkDiffusionGenerator(b, "a", total_frames=20, seed=5, noise_scale=0.0)
+    assert gen.noise_scale == 0.0
+    cold = gen.propose(hist, 6).frame
+    assert not np.allclose(full.body, cold.body)

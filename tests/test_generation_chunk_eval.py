@@ -18,6 +18,7 @@ from kinetic_augment.generation.chunk_diffusion import (  # noqa: E402
 )
 from kinetic_augment.generation.chunk_eval import (  # noqa: E402
     energy_score,
+    finger_turn,
     first_frame_jump,
     free_run,
     is_rest_to_rest,
@@ -288,3 +289,27 @@ def test_sample_calibration_collapsed_sampler_has_ratio_near_zero(monkeypatch):
     calibrated = ce.sample_calibration(bundle, windows, n_samples=8)
     assert 1.0 < calibrated["ratio"] < 1.6  # sqrt(2 / (1 + 1/S)) = 1.33
     assert calibrated["energy"] < collapsed["energy"]
+
+
+def _hand_frames(n, angle_of_t, present=True):
+    """Frames whose right hand is a straight chain along x, rotated about z by angle_of_t(t)."""
+    from kinetic_augment.generation.skeleton_tree import HAND_PARENTS
+
+    out = []
+    for t in range(n):
+        hand = np.zeros((21, 3))
+        for c, par in enumerate(HAND_PARENTS):
+            if par >= 0:
+                a = np.radians(angle_of_t(t))
+                hand[c] = hand[par] + 0.01 * np.array([np.cos(a), np.sin(a), 0.0])
+        hands = np.full((2, 21, 3), np.nan)
+        hands[1] = hand
+        valid = np.array([False, present])
+        out.append(Frame(np.zeros((33, 3)), np.ones(33, bool), hands, valid))
+    return out
+
+
+def test_finger_turn_measures_bone_rotation_per_frame():
+    assert finger_turn(_hand_frames(6, lambda t: 0.0), k=2) == pytest.approx(0.0, abs=1e-6)
+    assert finger_turn(_hand_frames(6, lambda t: 30.0 * t), k=2) == pytest.approx(30.0)
+    assert np.isnan(finger_turn(_hand_frames(6, lambda t: 30.0 * t, present=False), k=2))

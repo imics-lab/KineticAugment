@@ -63,12 +63,13 @@ def _seed_spread(runs):
     return _mean([np.nanmean(d) for d in dists]) if dists else float("nan")
 
 
-def evaluate_set(bundle, items, seeds):
+def evaluate_set(bundle, items, seeds, noise_scale=1.0):
     """items: (gloss, frames) pairs. Returns the metrics dict for one clip set."""
     import torch
 
     from kinetic_augment.generation.chunk_diffusion import gather_windows, stack_clips
     from kinetic_augment.generation.chunk_eval import (
+        finger_turn,
         first_frame_jump,
         free_run,
         noise_response,
@@ -93,18 +94,28 @@ def evaluate_set(bundle, items, seeds):
     w["gloss"], w["progress"] = arr["gloss"][idx], arr["progress"][idx]
     resp = noise_response(bundle, w, steps=STEPS)
     sens = {k: r["x0"] for k, r in resp.items()}
-    calib = sample_calibration(bundle, w, n_samples=max(2, seeds))
+    calib = sample_calibration(bundle, w, n_samples=max(2, seeds), noise_scale=noise_scale)
 
-    ratios, spreads, jumps, steps_real = [], [], [], []
+    ratios, spreads, jumps, steps_real, turns_gen, turns_real = [], [], [], [], [], []
     for gloss, frames in items:
         real = wrist_path(frames, cfg.k)
-        runs = [free_run(bundle, gloss, frames, cfg.k, seed=s) for s in range(seeds)]
+        runs = [
+            free_run(bundle, gloss, frames, cfg.k, seed=s, noise_scale=noise_scale)
+            for s in range(seeds)
+        ]
         if real > 0:
             ratios += [wrist_path(r, cfg.k) / real for r in runs]
         spreads.append(_seed_spread(runs))
-        jumps.append(first_frame_jump(bundle, gloss, frames, cfg.k, tuple(range(seeds))))
+        jumps.append(
+            first_frame_jump(bundle, gloss, frames, cfg.k, tuple(range(seeds)), noise_scale)
+        )
         steps_real.append(real_step(frames, cfg.k))
+        turns_real.append(finger_turn(frames, cfg.k))
+        turns_gen += [finger_turn(r, cfg.k) for r in runs]
     path_ratio = _mean(ratios)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN means
+        turn_real, turn_gen = float(np.nanmean(turns_real)), float(np.nanmean(turns_gen))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN medians
         jump, step = np.nanmedian(jumps), np.nanmedian(steps_real)
@@ -119,6 +130,8 @@ def evaluate_set(bundle, items, seeds):
         path_ratio=path_ratio,
         jump_ratio=jump_ratio,
         seed_spread=_mean(spreads),
+        finger_turn={"real": turn_real, "generated": turn_gen},
+        noise_scale=noise_scale,
     )
     lo, hi = CALIBRATION_RANGE
     first = (
@@ -144,6 +157,12 @@ def main(argv=None) -> None:
     ap.add_argument("--csv", type=Path, default=Path("data/wlasl/clip_glosses.csv"))
     ap.add_argument("--limits", type=Path, default=Path("configs/generation_limits.yaml"))
     ap.add_argument("--left-handed", type=Path, default=Path("configs/left_handed_signers.yaml"))
+    ap.add_argument(
+        "--noise-scale",
+        type=float,
+        default=1.0,
+        help="sampler per-step noise multiplier (1 = standard DDPM, 0 = starting noise only)",
+    )
     args = ap.parse_args(argv)
 
     from kinetic_augment.body_model.hand_observations import load_hand_clip
@@ -194,14 +213,17 @@ def main(argv=None) -> None:
     results = {}
     for path in args.models:
         bundle = ChunkBundle.load(path)
-        res = {name: evaluate_set(bundle, items, args.seeds) for name, items in sets.items()}
+        res = {
+            name: evaluate_set(bundle, items, args.seeds, args.noise_scale)
+            for name, items in sets.items()
+        }
         res["n_clips"] = {name: len(items) for name, items in sets.items()}
         res["signer_clips"] = signers
         results[str(path)] = res
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, indent=1))
 
-    print(f"criteria: {CRITERIA}")
+    print(f"criteria: {CRITERIA}; sampler noise scale {args.noise_scale}")
     print(f"clips per signer: {signers}")
     head = f"{'model':32s} {'set':14s} {'n':>3s} {'sens0':>6s} {'sens20':>6s} {'sens40':>6s} "
     print(head + f"{'path':>6s} {'jump':>6s} {'spread':>7s}  pass")
@@ -226,6 +248,11 @@ def main(argv=None) -> None:
             print(
                 f"{'':32s} {'':14s}     chunks: mean-error {c['mean_error']:.3f} "
                 f"spread {c['spread']:.3f} ratio {c['ratio']:.2f} energy {c['energy']:.3f}"
+            )
+            ft = r["finger_turn"]
+            print(
+                f"{'':32s} {'':14s}     finger turn deg/frame: generated {ft['generated']:.1f}"
+                f" real {ft['real']:.1f}"
             )
     print(f"wrote {args.out}")
 

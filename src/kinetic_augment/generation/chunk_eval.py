@@ -145,6 +145,7 @@ def sample_calibration(
     windows: Dict[str, torch.Tensor],
     n_samples: int = 4,
     seed: int = 0,
+    noise_scale: float = 1.0,
 ) -> Dict[str, float]:
     """Seed spread against sample-mean error over the windows' target chunks (normalised space).
 
@@ -161,7 +162,9 @@ def sample_calibration(
     draws = []
     for i in range(n_samples):
         gen = torch.Generator(device=ctx.device).manual_seed(seed + i)
-        draws.append(sample_chunk(bundle, ctx, gloss, progress, generator=gen)[0])
+        draws.append(
+            sample_chunk(bundle, ctx, gloss, progress, generator=gen, noise_scale=noise_scale)[0]
+        )
     samples = torch.stack(draws)  # (S,B,H,D)
     n = x0.shape[0]
     mean_err = ((samples.mean(0) - x0) * m).reshape(n, -1).norm(dim=-1).mean()
@@ -220,10 +223,15 @@ def real_step(frames: Sequence[Frame], k: int = 16) -> float:
 
 
 def free_run(
-    bundle: ChunkBundle, gloss: str, frames: Sequence[Frame], k: int = 16, seed: int = 0
+    bundle: ChunkBundle,
+    gloss: str,
+    frames: Sequence[Frame],
+    k: int = 16,
+    seed: int = 0,
+    noise_scale: float = 1.0,
 ) -> List[Frame]:
     """Free-running generation of len(frames) frames, seeded with frames[:k]."""
-    gen = ChunkDiffusionGenerator(bundle, gloss, len(frames), seed=seed)
+    gen = ChunkDiffusionGenerator(bundle, gloss, len(frames), seed=seed, noise_scale=noise_scale)
     out = list(frames[:k])
     for t in range(k, len(frames)):
         out.append(gen.propose(out, t).frame)
@@ -236,12 +244,13 @@ def first_frame_jump(
     frames: Sequence[Frame],
     k: int = 16,
     seeds: Tuple[int, ...] = (0, 1, 2, 3),
+    noise_scale: float = 1.0,
 ) -> float:
     """Median over seeds of the max wrist displacement from frames[k-1] to the generated frame k."""
     last = np.asarray(frames[k - 1].body)[list(WRISTS)]
     jumps = []
     for s in seeds:
-        gen = ChunkDiffusionGenerator(bundle, gloss, len(frames), seed=s)
+        gen = ChunkDiffusionGenerator(bundle, gloss, len(frames), seed=s, noise_scale=noise_scale)
         new = np.asarray(gen.propose(list(frames[:k]), k).frame.body)[list(WRISTS)]
         d = np.linalg.norm(new - last, axis=-1)
         jumps.append(float(np.nanmax(d)) if np.isfinite(d).any() else float("nan"))
@@ -262,3 +271,29 @@ def is_rest_to_rest(frames: Sequence[Frame], max_height: float = 0.15) -> bool:
 
     good = [f for f in frames if usable(f)]
     return bool(good) and low(good[0]) and low(good[-1])
+
+
+def finger_turn(frames: Sequence[Frame], k: int = 16) -> float:
+    """Mean angle (degrees) a hand bone turns between consecutive frames, from frame k on.
+
+    Over both hands, only where the hand is present and finite in both frames; NaN if never.
+    A shaking hand turns far more per frame than a real one (real WLASL clips: about 7 degrees).
+    """
+    from kinetic_augment.generation.skeleton_tree import HAND_PARENTS
+
+    child = np.array([c for c, p in enumerate(HAND_PARENTS) if p >= 0])
+    parent = np.array([HAND_PARENTS[c] for c in child])
+    angles = []
+    for a, b in zip(frames[k - 1 : -1], frames[k:]):
+        for side in (0, 1):
+            if not (a.hand_valid[side] and b.hand_valid[side]):
+                continue
+            ha, hb = np.asarray(a.hands[side], float), np.asarray(b.hands[side], float)
+            if not (np.isfinite(ha).all() and np.isfinite(hb).all()):
+                continue
+            u, v = ha[child] - ha[parent], hb[child] - hb[parent]
+            nu, nv = np.linalg.norm(u, axis=-1), np.linalg.norm(v, axis=-1)
+            ok = (nu > 1e-9) & (nv > 1e-9)
+            cos = (u[ok] * v[ok]).sum(-1) / (nu[ok] * nv[ok])
+            angles.append(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
+    return float(np.concatenate(angles).mean()) if angles else float("nan")

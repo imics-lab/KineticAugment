@@ -70,7 +70,7 @@ def test_eval_script_smoke(tmp_path):
     eval_chunk_model.main(
         ["--models", *paths, "--out", str(out), "--cache", str(cache), "--csv", str(csv_path)]
         + ["--limits", str(limits), "--left-handed", str(lefties), "--seeds", "2"]
-        + ["--max-clips", "2"]
+        + ["--max-clips", "2", "--noise-scale", "0.5"]
     )
     res = json.loads(out.read_text())
     assert set(res) == set(paths)
@@ -84,6 +84,8 @@ def test_eval_script_smoke(tmp_path):
             assert set(r["sensitivity"]) == {"0", "20", "40"}
             assert set(r["net_slope"]) == set(r["baseline"]) == {"0", "20", "40"}
             assert set(r["calibration"]) == {"mean_error", "spread", "ratio", "energy"}
+            assert r["noise_scale"] == 0.5
+            assert set(r["finger_turn"]) == {"real", "generated"}
             first = "samples" if path.endswith("new.pt") else "sensitivity"
             assert set(r["pass"]) == {first, "path", "jump"}
 
