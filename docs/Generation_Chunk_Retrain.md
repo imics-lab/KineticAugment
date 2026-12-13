@@ -7,7 +7,8 @@ Measured 2026-12-06 to 2026-12-12. Design:
 Code: `src/kinetic_augment/generation/{chunk_diffusion,chunk_eval}.py`,
 `scripts/{train_chunk_model,eval_chunk_model}.py`. Raw results (gitignored):
 `data/generation_cache/model/` (`chunk_eval.json`, `chunk_eval_ablation.json`, `*_train.log`),
-demo videos `data/generation_cache/demo/bed_05636_*.mp4`.
+demo videos `data/generation_cache/demo/bed_05636_*.mp4`, fixer runs
+`data/generation_cache/phase2c_v_only_persist/`.
 
 ## Summary
 
@@ -26,6 +27,12 @@ demo videos `data/generation_cache/demo/bed_05636_*.mp4`.
   the shake and doubles seed-to-seed variety; with it `v2_mse` passes the spread and path criteria
   on both clip sets. Fingers then move too little (3 to 6 °/frame against 11 to 13 real), and the
   first-frame jump still fails.
+- **Follow-up (§6): drifting noise, checker and fixers.** Letting the noise pattern drift by 0.2
+  per frame keeps the variety, unfreezes the fingers (7.8 against 11.4 °/frame) and keeps
+  validation paths at real length. With the checker on, the v-only model is flagged less often
+  than real clips (9.9% against 13.6%), fixer B clears every flag at the cost of extra jitter, and
+  fixer C diverges with v-prediction. The checks do not catch the wrong hand or wrong hand shapes.
+  Generated hands sit 22 to 25 mm from the nearest MANO hand (real 14 mm) with any noise.
 
 ## 1. Runs
 
@@ -213,12 +220,112 @@ Spread/error, mean error and energy are per-chunk scores and do not change with 
   the face late in the sign, as the real signer does; seed 11 keeps it at the chest. Both still
   raise the left hand.
 
-## 6. Open items
+## 6. Drifting noise, the checker and fixers, and SMPL-X noise (2026-12-12)
 
-- Hands: persistent noise freezes a distorted hand shape. A hand-shape representation (a few PCA or
-  MANO components per hand) or slowly varying noise (blend the pattern with fresh noise each
-  frame) are the next things to try.
-- Checker flag rate on the new models needs the SMPL-X loop (plan Task 4 Step 6). Before it:
-  `scripts/run_fixer_comparison.py` still calibrates plausibility on unmirrored clips, and saved
-  outputs do not record mirroring.
-- Ideas for the model itself: [`Generation_How_It_Works.md`](Generation_How_It_Works.md) §10.
+All on the v-only model (`chunk_model_v_only.pt`).
+
+### 6.1 Drifting noise
+
+`noise_drift` d (`ChunkDiffusionGenerator`, `--noise-drift` in `eval_chunk_model.py` and
+`run_fixer_comparison.py`): at each new frame the noise pattern becomes
+`sqrt(1 - d^2) * previous + d * fresh`, so it stays standard normal and changes slowly. d = 0 is
+persistent noise, d = 1 fresh noise every frame. Re-draws of the same frame (fixer B) use an
+independent fresh pattern and leave the drifting one alone.
+
+| Noise (val / held out) | Path ratio | Finger turn °/frame (real 11.4 / 12.7) | Seed spread | Passes |
+|---|---|---|---|---|
+| fresh every frame | 3.90 / 5.08 | 48.5 / 50.5 | 0.069 / 0.053 | 1 / 1 |
+| persistent (d = 0) | 0.68 / 1.34 | 2.9 / 6.7 | 0.146 / 0.101 | 1 / 1 |
+| drift 0.1 | **0.84** / 1.61 | 5.0 / 8.6 | 0.146 / 0.099 | 2 / 1 |
+| drift 0.2 | **1.06** / 1.80 | 7.8 / **10.9** | 0.141 / 0.096 | 2 / 1 |
+| drift 0.4 | 1.56 / 2.35 | 14.4 / 16.8 | 0.118 / 0.088 | 1 / 1 |
+
+Drift 0.2 is the best middle: validation wrist paths at real length, fingers moving at 70 to 85%
+of the real rate (frozen hands gone), and the seed variety of persistent noise. Held-out paths are
+still 1.8× too long and the first-frame jump (10.5 / 6.0) still fails. Videos:
+`bed_05636_v_only_drift0.1.mp4`, `bed_05636_v_only_drift0.2.mp4`.
+
+### 6.2 Hand shapes are off with any noise
+
+Distance from each hand to the nearest MANO hand (median of the per-frame MANO fit error, "bed"
+clip 05636, two seeds): real 14 mm; generated 22 to 25 mm with fresh, persistent or drifting
+noise, and 21.7 mm with the noise off. So part of the "crumpled hand" is the model's own hand
+shape, not the noise: the model has not learned which finger configurations real hands make
+(§3.1). Replacing each generated hand with its MANO fit inside the loop
+(`bed_05636_v_only_persist_mano.mp4`) makes every hand a possible hand by construction; it does not
+make it the right handshape, and finger motion stays low (4.8 to 6.1 against 8.7 °/frame).
+
+### 6.3 The checker and fixers on the v-only model
+
+`scripts/run_fixer_comparison.py --chunk-model data/generation_cache/model/chunk_model_v_only.pt
+--persistent-noise --plausibility configs/plausibility_limits_rh.yaml --max-clips 12`, the first
+12 of Phase 2b's 24 held-out clips, free-running with windowed SMPL-X fits. Output:
+`data/generation_cache/phase2c_v_only_persist/` (gitignored). The four configs ran as parallel
+processes (`--no-real` on three of them), about 4 to 8 s per frame.
+
+| Config | Flagged | Fail after fix | Jitter | Fixes / clip | Notes |
+|---|---|---|---|---|---|
+| real clips | 13.6% | (no fixer) | 2.89 | | |
+| no fixer | 9.9% | 9.9% | 0.97 | | angle 26, speed 2, residual 1, jump 1 |
+| A+ (smoothed project-clamp) | 11.2% | 8.9% | 1.05 | 2.8 | clears 3 of 27 angle flags |
+| B (re-draw up to 4) | 9.2% | **0%** | 4.19 | 2.3 | 1.6 tries per fix, no fallback |
+| C (guided) | 46% | 45% | blows up | 11.7 | diverges on 6 of 12 clips |
+
+For comparison, the original model in Phase 2b was flagged on 0.4% of frames (against 13.3% for
+real clips). It barely moved, so it rarely broke a limit.
+
+- **The v-only model breaks limits less often than real clips do** (9.9% against 13.6%). Most flags
+  are joint angles.
+- **Fixer B clears every flag**, usually on the first or second re-draw. The cost is jitter
+  (0.97 to 4.19): a re-drawn frame comes from a different noise pattern and steps away from its
+  neighbours. Giving re-draws a drifted copy of the pattern instead of an independent one should
+  remove most of that.
+- **Fixer A+ fixes few of the angle flags.** Clamping the joint inside its range moves it back over
+  the limit after the windowed re-fit.
+- **Fixer C is broken with v-prediction.** On "bed", "black", "chair", "help" and "computer" the
+  guided frames run off (jitter up to 7e5) and 96% of fixes fall back. It worked with the x0 model
+  in Phase 2b, so the energy step most likely interacts badly with x0 recovered from v at
+  high-noise steps. Not investigated yet.
+- **On "bed" the checker flags 1 of 50 frames**, so fixing changes almost nothing there
+  (`bed_05636_v_only_persist_fixerB.mp4`). As expected (§4), raising the wrong hand and odd but
+  possible hand shapes pass every check.
+
+Caveat: the joint-limit checks (`configs/generation_limits_v2.yaml`) were calibrated before the
+left-handed signers were mirrored. The real-clip row here uses mirrored clips, so it is the fair
+reference. Fixer C's limits were recalibrated on mirrored clips
+(`configs/plausibility_limits_rh.yaml`).
+
+### 6.4 SMPL-X noise after fitting (assessment, not built)
+
+The idea: generate with little sampler noise, fit SMPL-X, then add the variation in joint space
+(joint rotations and MANO finger pose), smooth over time, and read the landmarks back.
+
+- **Why it suits this problem.** In joint space a finger bends as one unit, bone lengths are fixed,
+  and joint limits are known, which is exactly the structure §3.1 says the model lacks. The loop
+  already fits every frame (`FrameFit.rotations`, MANO `hand_fits`), and the week-4 augmentations
+  already do this kind of noise on real clips with calibrated ranges: `FingerCoupledNoise`,
+  `HandshapeJitter` (with a handshape-class guard), `ArmCoupledNoise`, `LocationJitter`,
+  `MovementSizeScaling` (`src/kinetic_augment/augmentations/{fingers,body}.py`, ranges in
+  `docs/Augmentation_Ranges.md`).
+- **What it cannot do.** It varies a performance of the sign; it does not choose the sign. With the
+  noise off the v-only model raised both hands and dropped the arms early, and joint noise on top
+  would vary that wrong performance. Path-level variety (which way the hand travels) still has to
+  come from the generator, with drift about 0.1 to 0.2.
+- **The gap.** The week-4 chain runs on `ClipData` built from the V1.3 round trip, which includes
+  the face. Generated clips have only body and hands. The cheapest route is to build a body-and-hands
+  `ClipData` from the loop's per-frame fits and run a week-4 profile with the face entries off. A
+  per-frame version inside the loop would need its offsets smoothed over time (for example one
+  draw per clip, as `FingerCoupledNoise` does), or it brings back the shake.
+- **Suggested split:** generator with drifting noise for which way the sign goes; SMPL-X
+  augmentations for how this signer's body and hands do it.
+
+## 7. Open items
+
+- Fixer C diverges with v-prediction (§6.3); fixer B's re-draws add jitter (re-draw from a drifted
+  pattern instead).
+- The left hand in "bed", the first-frame jump and the held-out path length are unchanged by any
+  sampling option; they need the model or data changes in
+  [`Generation_How_It_Works.md`](Generation_How_It_Works.md) §10.
+- Joint-limit checks were calibrated on unmirrored clips (§6.3 caveat); saved outputs do not record
+  mirroring.
+- SMPL-X noise on generated clips (§6.4) needs a body-and-hands `ClipData` path.

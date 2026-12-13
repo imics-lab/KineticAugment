@@ -263,13 +263,22 @@ From the investigation in [`Generation_Chunk_Retrain.md`](Generation_Chunk_Retra
 shake but also the variety. Reusing one noise pattern per seed every frame removes the shake and
 keeps (doubles) the variety, but freezes each seed's hand in one distorted shape.
 
+**Update 2:** drifting noise (`noise_drift`, the pattern moves a little each frame) at 0.2 keeps the
+variety and unfreezes the fingers. Even with the noise off, generated hands are further from any
+real MANO hand than real hands are (22 against 14 mm), so the hand shapes themselves are part of
+problem 1. With the checker and fixers on, the v-only model breaks limits less often than real
+clips, fixer B clears every flag, and fixer C diverges. Details:
+[`Generation_Chunk_Retrain.md`](Generation_Chunk_Retrain.md) §6.
+
 ## 10. Ideas worth trying
 
 Each line is a direction, not a decision.
 
-- **Slowly varying noise**: between fresh noise every frame (shake) and one fixed pattern
-  (frozen hand), blend the pattern with a little fresh noise each frame so variation drifts
-  smoothly.
+- **Slowly varying noise**: tried (`noise_drift`); 0.1 to 0.2 is the useful range
+  ([`Generation_Chunk_Retrain.md`](Generation_Chunk_Retrain.md) §6.1).
+- **Variety in SMPL-X joint space instead of the sampler**: generate with little noise, fit, then
+  run the week-4 finger and arm augmentations on the fitted clip. Assessment in
+  [`Generation_Chunk_Retrain.md`](Generation_Chunk_Retrain.md) §6.4.
 - **Store hands as hand shapes, not 20 free bones**: a few PCA or MANO pose components per hand, so
   the fingers can only move together in ways real hands do. Directly targets problem 1.
 - **More data per sign**: more WLASL clips and signers, or the other sign datasets; 3 clips per sign
