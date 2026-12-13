@@ -100,3 +100,74 @@ def test_unknown_mode_is_refused():
 
     with pytest.raises(ValueError, match="mode"):
         smplx_noise([], load_profile(PROFILE), fitter=None, mode="blend")
+
+
+def _finger_steps(rotations, side_joints):
+    from scipy.spatial.transform import Rotation
+
+    r = rotations[:, side_joints]
+    ok = np.isfinite(r).all(axis=(1, 2))
+    r = r[ok]
+    a = Rotation.from_rotvec(r[:-1].reshape(-1, 3))
+    b = Rotation.from_rotvec(r[1:].reshape(-1, 3))
+    return float(np.mean((a.inv() * b).magnitude()))
+
+
+@requires_smplx
+@needs_clip
+def test_smooth_fingers_reduces_finger_motion_and_leaves_the_body():
+    from kinetic_augment.generation.smplx_noise import HAND_JOINTS, clip_from_fits, smooth_fingers
+
+    _, fitter, fits = _setup()
+    clip = clip_from_fits(fits, fitter, 30.0)
+    assert smooth_fingers(clip, 0.0) is clip
+    smooth = smooth_fingers(clip, 2.0)
+    assert np.array_equal(smooth.rotations[:, :25], clip.rotations[:, :25], equal_nan=True)
+    for joints in HAND_JOINTS.values():
+        assert _finger_steps(smooth.rotations, joints) < 0.7 * _finger_steps(clip.rotations, joints)
+
+
+@requires_smplx
+@needs_clip
+def test_smooth_fingers_keeps_a_constant_pose():
+    from kinetic_augment.generation.smplx_noise import clip_from_fits, smooth_fingers
+
+    _, fitter, fits = _setup()
+    clip = clip_from_fits(fits, fitter, 30.0)
+    still = clip.rotations.copy()
+    still[:, 25:] = still[0, 25:]
+    clip = clip.replace(rotations=still)
+    from scipy.spatial.transform import Rotation
+
+    out = smooth_fingers(clip, 2.0).rotations
+    ok = np.isfinite(still).all(axis=(1, 2))
+    gap = Rotation.from_rotvec(out[ok].reshape(-1, 3)).inv() * Rotation.from_rotvec(
+        still[ok].reshape(-1, 3)
+    )
+    assert gap.magnitude().max() < 1e-6
+
+
+@requires_smplx
+@needs_clip
+def test_smoothing_with_parents_steadies_the_hand_direction_only():
+    from scipy.spatial.transform import Rotation
+
+    from kinetic_augment.body_model.assembly import global_rotations
+    from kinetic_augment.generation.smplx_noise import WRISTS, clip_from_fits, smooth_fingers
+
+    _, fitter, fits = _setup()
+    clip = clip_from_fits(fits, fitter, 30.0)
+    parents = np.asarray(fitter.skeleton.parents)
+    smooth = smooth_fingers(clip, 2.0, parents)
+    changed = ~np.isclose(smooth.rotations, clip.rotations, equal_nan=True).all(axis=(0, 2))
+    assert set(np.flatnonzero(changed[:25])) <= set(WRISTS.values())
+
+    def turn(c, joint):
+        ok = np.flatnonzero(c.body_ok)
+        g = Rotation.from_matrix(
+            np.stack([global_rotations(c.rotations[t], parents)[joint] for t in ok])
+        )
+        return float(np.mean((g[:-1].inv() * g[1:]).magnitude()))
+
+    for wrist in WRISTS.values():
+        assert turn(smooth, wrist) < turn(clip, wrist)

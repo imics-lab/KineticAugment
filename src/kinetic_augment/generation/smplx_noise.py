@@ -18,6 +18,11 @@ Two ways back to landmarks (`mode`):
   wrist was, because MediaPipe hand world landmarks are not in the pose's frame.
 
 Frames without a body fit, and hands without a hand fit, are returned unchanged.
+
+Per-frame MANO fits of a badly formed generated hand land on slightly different shapes from frame
+to frame, which ``"replace"`` turns into finger motion. `hand_sigma` (frames) smooths the finger
+rotations and the hand's world-frame direction over time first (`smooth_fingers`), before the
+noise.
 """
 
 from __future__ import annotations
@@ -28,15 +33,20 @@ from typing import List, Optional, Sequence
 
 import numpy as np
 
+from scipy.spatial.transform import Rotation
+
 from kinetic_augment.augmentations.chain import AugmentationChain
 from kinetic_augment.augmentations.clip import ClipData, SceneTransform
 from kinetic_augment.augmentations.outputs import POSE_ARMS, build_outputs
 from kinetic_augment.augmentations.profile import Profile
+from kinetic_augment.body_model.assembly import global_rotations
 from kinetic_augment.evaluation.datasets.face_features import MEDIAPIPE_BLENDSHAPE_NAMES
 from kinetic_augment.generation.fitting import FrameFit, FrameFitter
 from kinetic_augment.generation.frames import Frame
 
 JOINT_REGIONS = ("body", "fingers")
+HAND_JOINTS = {0: slice(25, 40), 1: slice(40, 55)}  # SMPL-X finger joints per side (0 = left)
+WRISTS = {0: 20, 1: 21}  # SMPL-X wrist joint per side
 MODES = ("delta", "replace")
 
 
@@ -75,6 +85,43 @@ def clip_from_fits(
     )
 
 
+def smooth_fingers(
+    clip: ClipData, sigma: float, parents: Optional[Sequence[int]] = None
+) -> ClipData:
+    """
+    The clip with each hand's rotations smoothed over time by a Gaussian of `sigma` frames.
+
+    Per finger joint, a weighted rotation mean (`Rotation.mean`) over the frames within 3 sigma
+    where that hand is fitted; frames without a fit are left as they are. With `parents` the
+    wrist is smoothed too, in the world frame (the hand's direction, which the arm also moves),
+    and its local rotation solved back under the frame's own forearm. `sigma <= 0` returns the
+    clip.
+    """
+    if sigma <= 0:
+        return clip
+    rotations = np.array(clip.rotations, copy=True)
+    radius = int(np.ceil(3 * sigma))
+    posed = np.asarray(clip.body_ok, dtype=bool) & np.isfinite(clip.rotations).all(axis=(1, 2))
+    world = {}
+    if parents is not None:
+        world = {t: global_rotations(clip.rotations[t], parents) for t in np.flatnonzero(posed)}
+    for side, joints in HAND_JOINTS.items():
+        valid = np.flatnonzero(posed & np.asarray(clip.hand_valid, dtype=bool)[:, side])
+        wrist = WRISTS[side]
+        for t in valid:
+            near = valid[np.abs(valid - t) <= radius]
+            weights = np.exp(-0.5 * ((near - t) / sigma) ** 2)
+            for j in range(joints.start, joints.stop):
+                rotations[t, j] = (
+                    Rotation.from_rotvec(clip.rotations[near, j]).mean(weights).as_rotvec()
+                )
+            if world:
+                target = Rotation.from_matrix(np.stack([world[n][wrist] for n in near]))
+                forearm = Rotation.from_matrix(world[t][parents[wrist]])
+                rotations[t, wrist] = (forearm.inv() * target.mean(weights)).as_rotvec()
+    return clip.replace(rotations=rotations)
+
+
 def joint_profile(profile: Profile, seed: Optional[int] = None) -> Profile:
     """A copy of `profile` with only its enabled `body.*` and `fingers.*` entries left on."""
     entries = [
@@ -95,12 +142,14 @@ def smplx_noise(
     fps: float = 30.0,
     fits: Optional[Sequence[FrameFit]] = None,
     clip_id: str = "generated",
+    hand_sigma: float = 0.0,
 ) -> List[Frame]:
     """
     `frames` with the profile's body and finger joint noise added in SMPL-X (module docstring).
 
     `seed` replaces the profile's seed, so each seed is a different draw. Pass `fits` to reuse a
-    `fitter.fit_clip(frames)` already run. Returns new `Frame`s; the input is not changed.
+    `fitter.fit_clip(frames)` already run. `hand_sigma` > 0 smooths the finger rotations over
+    time first (`smooth_fingers`). Returns new `Frame`s; the input is not changed.
 
     Raises:
         ValueError: unknown `mode`, or `fits` of a different length than `frames`.
@@ -111,6 +160,7 @@ def smplx_noise(
     if len(fits) != len(frames):
         raise ValueError(f"{len(fits)} fits for {len(frames)} frames")
     clip = clip_from_fits(fits, fitter, fps, clip_id)
+    clip = smooth_fingers(clip, hand_sigma, np.asarray(fitter.skeleton.parents))
     chain = AugmentationChain(joint_profile(profile, seed), fitter.skeleton)
     noisy = chain.run(clip).outputs
     clean = build_outputs(clip, fitter.skeleton) if mode == "delta" else None

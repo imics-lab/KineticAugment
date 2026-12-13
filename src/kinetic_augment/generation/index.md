@@ -15,7 +15,7 @@
 | `standin.py` | Stand-in generator: replays a real clip and injects known damage (`StandInGenerator`, `apply_damage`, `Damage`, `Proposal`) |
 | `loop.py` | `run_loop` (teacher and free mode) and `LoopResult`: propose, fit, check, fix, refit, log |
 | `plausibility.py` | Differentiable landmark-space plausibility energy and its calibrated `PlausibilityLimits` (speed, acceleration, elbow and finger bend), used by fixer C |
-| `smplx_noise.py` | SMPL-X joint noise on generated frames: body-and-hands `ClipData` from per-frame fits, then the week-4 `body.*` and `fingers.*` augmentations, read back as a delta or as SMPL-X landmarks (`smplx_noise`, `clip_from_fits`, `joint_profile`) |
+| `smplx_noise.py` | SMPL-X joint noise on generated frames: body-and-hands `ClipData` from per-frame fits, then the week-4 `body.*` and `fingers.*` augmentations, read back as a delta or as SMPL-X landmarks, with optional smoothing of the hand fits over time (`smplx_noise`, `clip_from_fits`, `joint_profile`, `smooth_fingers`) |
 | `skeleton_tree.py` | MediaPipe body and hand kinematic trees; landmarks <-> root plus unit bone directions on fixed bone lengths (numpy and torch) |
 | `metrics.py` | `summarize` (recall, precision, fp_rate, MPJPE, re-pass rate) and `motion_jitter` |
 | `index.md` | This index |

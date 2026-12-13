@@ -338,14 +338,33 @@ over clips; output `data/generation_cache/model/smplx_noise_drift0.2.json`.
 - **Video:** `data/generation_cache/demo/bed_05636_v_only_drift0.2_smplx.mp4`: real, generated,
   two delta draws and one replace draw, with a right-hand close-up row.
 
+**Smoothing the hand fits** (`hand_sigma`, frames; `smooth_fingers`). Smoothing only the finger
+joints barely helped (12.7 to 11.4 °/frame at 3 frames): it removes the shape jitter (per-frame
+hand-shape change with the palm rotation removed fell from about 9 mm to 4 mm on 4 clips, real
+8 to 13 mm), but the whole hand's direction still jittered, and that direction is set by the arm
+as well as the wrist joint. So the wrist is smoothed in the world frame and its local rotation
+solved back under each frame's forearm. Replace mode, 12 clips, medians
+(`data/generation_cache/model/smplx_noise_smooth_drift0.2.json`):
+
+| `hand_sigma` | Finger turn °/frame | Hand MANO fit error | Two draws apart (hand) | vs generated (hand) |
+|---|---|---|---|---|
+| 0 | 12.6 | 4.1 mm | 9.3 mm | 17.5 mm |
+| 1 | 10.5 | 4.1 mm | 9.4 mm | 18.8 mm |
+| 2 | 8.1 | 4.1 mm | 9.5 mm | 19.8 mm |
+| 3 | 6.7 | 4.1 mm | 9.5 mm | 20.8 mm |
+
+Real is 8.7 °/frame, so `hand_sigma=2` with `mode="replace"` gives possible MANO hands that move
+about as much as real ones, with the same draw-to-draw variety. 3 frames is stiller than real. The
+hand shapes are still the MANO fits of the generated hands, so a badly formed generated hand stays
+an odd (if possible) shape. Video: `data/generation_cache/demo/bed_05636_v_only_drift0.2_smplx_smooth.mp4`
+(real, generated, one delta draw, two replace draws at `hand_sigma=2`).
+
 So the split of §6.4's assessment holds: the generator (drift 0.1 to 0.2) picks the path, SMPL-X
 noise varies how the arms and fingers do it. Neither fixes a badly formed hand; that needs the
-generator to learn hand shapes (How_It_Works §10). Replace mode would need its hand fits smoothed
-over time (for example `fit_window` or a filter on the MANO pose) before it is usable.
+generator to learn hand shapes (How_It_Works §10). Use replace mode with `hand_sigma=2`.
 
 ## 7. Open items
 
-- SMPL-X noise in replace mode adds finger motion; smooth the hand fits over time first (§6.4).
 - Fixer C diverges with v-prediction (§6.3); fixer B's re-draws add jitter (re-draw from a drifted
   pattern instead).
 - The left hand in "bed", the first-frame jump and the held-out path length are unchanged by any

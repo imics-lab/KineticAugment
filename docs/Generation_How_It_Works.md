@@ -279,7 +279,7 @@ Each line is a direction, not a decision.
 - **Variety in SMPL-X joint space on top of the sampler**: built
   (`generation/smplx_noise.py`): fit the generated clip, run the week-4 arm and finger joint noise,
   read the change back. It adds smooth, seed-dependent variety without shake, but cannot fix a
-  badly formed hand ([`Generation_Chunk_Retrain.md`](Generation_Chunk_Retrain.md) §6.4).
+  badly formed hand; replace mode with `hand_sigma=2` gives possible MANO hands that move like real ones ([`Generation_Chunk_Retrain.md`](Generation_Chunk_Retrain.md) §6.4).
 - **Store hands as hand shapes, not 20 free bones**: a few PCA or MANO pose components per hand, so
   the fingers can only move together in ways real hands do. Directly targets problem 1.
 - **More data per sign**: more WLASL clips and signers, or the other sign datasets; 3 clips per sign
