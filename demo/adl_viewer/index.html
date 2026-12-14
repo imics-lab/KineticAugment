@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ADL viewer: ground truth vs extraction</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script src="core.js"></script>
+</head>
+<body>
+<aside id="sidebar">
+  <h1>ADL viewer</h1>
+  <p class="sub">ground truth next to every extraction method</p>
+  <nav id="clips" aria-label="Clips"></nav>
+</aside>
+<main>
+  <div id="message" class="message" hidden></div>
+  <header id="clip-head">
+    <div>
+      <h2 id="clip-title">Select a clip</h2>
+      <div id="clip-sub" class="sub"></div>
+    </div>
+    <a id="compare" class="btn" href="compare.html">Compare methods</a>
+  </header>
+  <div id="excluded" class="excluded" hidden></div>
+
+  <section id="panels">
+    <div class="panel" id="video-panel">
+      <div class="panel-title">Video with extraction overlays</div>
+      <div class="video-wrap">
+        <video id="video" muted playsinline preload="auto"></video>
+        <canvas id="overlay" width="540" height="540"></canvas>
+      </div>
+      <div class="toggles" id="overlay-toggles"></div>
+    </div>
+    <div class="panel" id="scene-panel">
+      <div class="panel-title">3D: ground truth vs estimate (root-relative, drag to orbit)</div>
+      <div id="scene"></div>
+      <div class="selects">
+        <label>estimated body <select id="sel-body"></select></label>
+        <label>mask source <select id="sel-source"></select></label>
+        <label>object representation <select id="sel-repr"></select></label>
+        <label>contact method <select id="sel-method"></select></label>
+        <button id="reset-cam" class="btn small" type="button">Reset camera</button>
+      </div>
+      <div class="legend" id="legend3d"></div>
+    </div>
+  </section>
+
+  <section id="controls">
+    <button id="play" class="btn" type="button">Play</button>
+    <button id="prev" class="btn" type="button" title="Left arrow">&lsaquo; frame</button>
+    <button id="next" class="btn" type="button" title="Right arrow">frame &rsaquo;</button>
+    <label>speed
+      <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option>
+        <option value="1" selected>1x</option></select>
+    </label>
+    <span id="frame-label" class="mono">frame 0 / 0</span>
+    <span class="hint">space play/pause, left/right step</span>
+  </section>
+
+  <section id="timeline-wrap">
+    <canvas id="timeline" height="60"></canvas>
+  </section>
+  <section id="metrics" aria-label="Metrics"></section>
+</main>
+<script type="module" src="viewer.js"></script>
+</body>
+</html>
