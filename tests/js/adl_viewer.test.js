@@ -89,3 +89,19 @@ test('metricEntries picks the selected body, objects and contact rate; tolerates
   assert.deepEqual(C.metricEntries(null, 'full'), []);
   assert.deepEqual(C.metricEntries({}, 'full'), []);
 });
+
+test('poseRows: a posed vertex equals the flipped camera-frame point R v + c', () => {
+  const R = [[0, -1, 0], [1, 0, 0], [0, 0, 1]];      // 90 deg about z (camera frame)
+  const c = [100, 200, 3000], v = [10, 20, 30];      // mm
+  const m = C.poseRows(R, c, [0.001, 0.001, 0.001]);
+  const disp = m.map((r) => r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3]);
+  const cam = [0, 1, 2].map((i) => R[i][0] * v[0] + R[i][1] * v[1] + R[i][2] * v[2] + c[i]);
+  const want = [cam[0] * 0.001, -cam[1] * 0.001, -cam[2] * 0.001];
+  want.forEach((x, i) => assert.ok(Math.abs(disp[i] - x) < 1e-12, 'axis ' + i));
+  // identity rotation: a vertex offset along +y (down) must end up lower, not mirrored in x
+  const I = C.poseRows([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 0, 0], [1, 1, 1]);
+  assert.deepEqual(I.map((r) => r.slice(0, 3)), [[1, 0, 0], [0, -1, 0], [0, 0, -1]]);
+  // box scaling goes per column
+  const B = C.poseRows(I.map(() => [0, 0, 0]).map((_, i) => [0, 1, 2].map((j) => (i === j ? 1 : 0))), [0, 0, 0], [2, 3, 4]);
+  assert.deepEqual([B[0][0], B[1][1], B[2][2]], [2, -3, -4]);
+});

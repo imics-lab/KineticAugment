@@ -232,14 +232,13 @@ export class AdlScene {
     return mesh;
   }
 
-  // Row-major R (camera frame, columns scaled by s) and centre (mm) -> flipped Matrix4 on `obj`.
+  // Display pose of a model-frame object posed as R v + c in the camera frame: F R and F c.
   static poseMatrix(obj, R, centre, scale) {
-    const F = C.flipRot(R), p = C.camToThree(centre);
-    const s = scale;
+    const m = C.poseRows(R, centre, scale);
     obj.matrix.set(
-      F[0][0] * s[0], F[0][1] * s[1], F[0][2] * s[2], p[0],
-      F[1][0] * s[0], F[1][1] * s[1], F[1][2] * s[2], p[1],
-      F[2][0] * s[0], F[2][1] * s[1], F[2][2] * s[2], p[2],
+      m[0][0], m[0][1], m[0][2], m[0][3],
+      m[1][0], m[1][1], m[1][2], m[1][3],
+      m[2][0], m[2][1], m[2][2], m[2][3],
       0, 0, 0, 1);
     obj.matrixWorldNeedsUpdate = true;
   }

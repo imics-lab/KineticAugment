@@ -90,6 +90,18 @@
     return out;
   }
 
+  // Display transform of a model-frame point v posed in the camera frame as R v + c (c in mm):
+  // flip(R v + c) = F R v + F c. Returns row-major 3x4 [[m00 m01 m02 tx], ...] in metres, with
+  // column j of the rotation scaled by scale[j] (0.001 for a mm mesh, half extents for a unit box).
+  function poseRows(R, centre, scale) {
+    var f = [1, -1, -1], p = camToThree(centre), rows = [];
+    for (var i = 0; i < 3; i++) {
+      rows.push([R[i][0] * f[i] * scale[0] + 0, R[i][1] * f[i] * scale[1] + 0,
+        R[i][2] * f[i] * scale[2] + 0, p[i]]);
+    }
+    return rows;
+  }
+
   function isPoint(p) { return !!p && p[0] != null && p[1] != null && p[2] != null; }
 
   // Bones [child, parent] of a skeleton whose both joints exist in a frame with `nJoints` joints.
@@ -163,7 +175,7 @@
   var api = {
     HANDS: HANDS, frameFromTime: frameFromTime, timeFromFrame: timeFromFrame, runs: runs,
     column: column, timelineRows: timelineRows, toCanvas: toCanvas, boxToCanvas: boxToCanvas,
-    camToThree: camToThree, flipRot: flipRot, isPoint: isPoint, bones: bones, hasHands: hasHands,
+    camToThree: camToThree, flipRot: flipRot, poseRows: poseRows, isPoint: isPoint, bones: bones, hasHands: hasHands,
     BOX_COLORS: BOX_COLORS, BOX_LABELS: BOX_LABELS, COLORS: COLORS, LEGEND: LEGEND, BODIES: BODIES,
     MASK_SOURCES: MASK_SOURCES, REPRS: REPRS, METHODS: METHODS, DEFAULTS: DEFAULTS,
     metricEntries: metricEntries,

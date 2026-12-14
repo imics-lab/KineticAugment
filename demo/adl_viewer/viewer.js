@@ -107,7 +107,10 @@ function markActive(id) {
 
 // ---------- loading ----------
 
+let loadToken = 0;
 async function loadClip(id) {
+  const token = ++loadToken;
+  const stale = () => token !== loadToken;
   const entry = state.index.find((e) => e.id === id);
   if (!entry) return;
   markActive(id);
@@ -121,10 +124,10 @@ async function loadClip(id) {
     if (!r.ok) throw new Error("HTTP " + r.status);
     view = await r.json();
   } catch (e) {
-    showMessage("Could not load data/views/" + id + ".json (" + e.message + "). Re-run scripts/export_adl_viewer.py.");
+    if (!stale()) showMessage("Could not load data/views/" + id + ".json (" + e.message + "). Re-run scripts/export_adl_viewer.py.");
     return;
   }
-  if (location.hash.slice(1) !== id && state.index.find((e) => e.id === location.hash.slice(1))) return;  // user moved on
+  if (stale()) return;   // the user already picked another clip
   state.view = view;
   state.frame = 0;
   lastDrawn = -1;
@@ -135,8 +138,10 @@ async function loadClip(id) {
   } else els.excluded.hidden = true;
   rebuildRows();
   renderMetrics();
-  await loadVideo(view);
-  await loadScene(view);
+  await loadVideo(view, stale);
+  if (stale()) return;
+  await loadScene(view, stale);
+  if (stale()) return;
   els.video.addEventListener("loadedmetadata", () => redraw(), { once: true });
   redraw();
 }
@@ -144,22 +149,24 @@ async function loadClip(id) {
 // python3 -m http.server ignores Range requests, and Chrome cannot seek such a stream. The clips
 // are a few MB, so load the whole file and play it from a blob URL (seeking then always works).
 let blobUrl = null;
-async function loadVideo(view) {
+async function loadVideo(view, stale) {
   if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
   els.video.removeAttribute("src");
   if (!view.video) { els.video.load(); return; }
   try {
     const r = await fetch("data/" + view.video);
     if (!r.ok) throw new Error("HTTP " + r.status);
-    blobUrl = URL.createObjectURL(await r.blob());
+    const url = URL.createObjectURL(await r.blob());
+    if (stale()) { URL.revokeObjectURL(url); return; }
+    blobUrl = url;
     els.video.src = blobUrl;
   } catch (e) {
-    showMessage("The clip video could not be loaded (data/" + view.video + ": " + e.message + ").");
+    if (!stale()) showMessage("The clip video could not be loaded (data/" + view.video + ": " + e.message + ").");
   }
   els.video.playbackRate = Number(els.speed.value);
 }
 
-async function loadScene(view) {
+async function loadScene(view, stale) {
   if (!scene) return;
   let mesh = null;
   const name = view.three_d && view.three_d.gt_object && view.three_d.gt_object.mesh;
@@ -169,6 +176,7 @@ async function loadScene(view) {
     }
     mesh = meshCache[name];
   }
+  if (stale()) return;
   scene.setClip(view, mesh);
 }
 
