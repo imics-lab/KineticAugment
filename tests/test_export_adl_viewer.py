@@ -176,3 +176,14 @@ def test_project_box_norm_is_frame_normalised():
 def test_hand_joint_ids_match_smplx_layout():
     assert ex.HAND_JOINTS["left_hand"][0] == 25 and ex.HAND_JOINTS["right_hand"][-1] == 54
     assert len(ex.MP_HAND_EDGES) == 21 and len(ex.MP_POSE_EDGES) == 35
+
+
+def test_hands_or_null_is_one_null_per_absent_hand():
+    hands = np.full((2, 2, 21, 2), 0.5)
+    present = np.array([[True, False], [False, True]])
+    hands[~present] = np.nan
+    out = ex.hands_or_null(hands, present)
+    assert out[0][1] is None and out[1][0] is None
+    assert len(out[0][0]) == 21 and out[0][0][0] == [0.5, 0.5]
+    assert len(out[1][1]) == 21
+    json.dumps(out)

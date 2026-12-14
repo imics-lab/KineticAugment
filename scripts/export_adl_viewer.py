@@ -138,6 +138,14 @@ def rows_or_null(a, decimals=4):
     return [r if ok[i] else None for i, r in enumerate(rows)]
 
 
+def hands_or_null(hands, present):
+    """(T, 2, 21, 2) hand landmarks as nested lists; ``[t][h]`` is None where the hand is absent."""
+    h = np.asarray(hands, dtype=np.float64)
+    p = np.asarray(present, dtype=bool)
+    rows = to_list(h, 4)
+    return [[rows[t][k] if p[t, k] else None for k in range(h.shape[1])] for t in range(len(h))]
+
+
 def json_size_bytes(obj):
     return len(json.dumps(obj, separators=(",", ":")).encode())
 
@@ -385,7 +393,7 @@ def export_view(view, root, models, out, skip_video, mesh_cache, quiet=False):
     uv = gt[f"c{c}_joints_uv"]
     two_d = {
         "mp_pose": to_list(n2(pose_px), 4),
-        "mp_hands": to_list(hands_n, 4),
+        "mp_hands": hands_or_null(hands_n, present),
         "gt_joints": to_list(n2(uv[:, p]), 4),
         "gt_other_person": to_list(n2(uv[:, 1 - p, :22]), 4),
         "gt_obj_box": gt_obj_box or None,
