@@ -117,3 +117,14 @@ test('overlaySize keeps square crops and fits non-square videos', () => {
   // normalised (0.5, 0.5) of a 16:9 video lands in the middle of the canvas
   assert.deepEqual(C.toCanvas([0.5, 0.5], s.w, s.h), [270, 152]);
 });
+
+test('chooseSource keeps a source that has contact data and switches when it has none', () => {
+  const core4d = { gt: null, methods: { o3: { C1: [[false, false]] }, o4fb: { C1: [[false, false]] } } };
+  const etri = { gt: null, methods: { o3: null, o4fb: { C1: [[true, false]], C2: null } } };
+  assert.equal(C.chooseSource(core4d, 'o4fb', C.MASK_SOURCES), 'o4fb');
+  assert.equal(C.chooseSource(etri, 'o3', C.MASK_SOURCES), 'o4fb');
+  assert.equal(C.chooseSource(etri, 'o4fb', C.MASK_SOURCES), 'o4fb');
+  assert.equal(C.chooseSource({ methods: { o3: {}, o4fb: {} } }, 'o3', C.MASK_SOURCES), 'o3');
+  assert.equal(C.chooseSource(null, 'o3', C.MASK_SOURCES), 'o3');
+  assert.ok(C.SOURCE_LABELS.o3 && C.SOURCE_LABELS.o4fb);
+});

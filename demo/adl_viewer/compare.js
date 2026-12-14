@@ -150,7 +150,7 @@
     labels.forEach(function (l) {
       var n = node(x, y2, 124, 70, l[0], l[1], l[2]); arrow(prev, n); prev = n; x += 124 + 22;
     });
-    svg.append("text").attr("class", "node-s").attr("x", 4).attr("y", 292).text("Depth is lined up with the fitted body to put the object in 3D. Box colour is the verdict in the metrics files (green works, red fails, amber undecided, grey no pass rule). Hover a box for its verdict.");
+    svg.append("text").attr("class", "node-s").attr("x", 4).attr("y", 292).text("Depth is lined up with the fitted body to put the object in 3D. Box colour is the verdict in the metrics files (green works, red fails, amber undecided, blue no pass rule). Hover a box for its verdict.");
     svg.append("text").attr("class", "node-s").attr("x", 4).attr("y", 308).text("O1 Hands23 box, O2 filled and smoothed boxes, O3 SAM 2 masks from O1 boxes, O4 O3 with person-box filter and body points removed.");
   }
 
@@ -181,8 +181,12 @@
     var lg = el("div", "legendline", '<span><span class="sw s-mp"></span>MediaPipe</span><span><span class="sw s-arms"></span>SMPL-X arms mode</span><span><span class="sw s-full"></span>SMPL-X full mode</span>');
     $("ch-body-groups").after(lg);
     var o = b.orientation, wp = b.wrong_person;
-    text("tk-body", "MediaPipe is about " + C.fmt(o.mediapipe_p8_root_mm) + " mm off per joint, and the SMPL-X fit does not improve it (" +
-      C.fmt(p8.full.root) + " mm in full mode). Most of the error is the whole body turned the wrong way (about " + C.fmt(o.rotation_share_mm) + " mm of it, median " + C.fmt(o.mediapipe_median_deg, 1) + " degrees).");
+    var p12 = {};
+    b.groups.forEach(function (r) { if (r.group === "P12") p12[r.method] = r; });
+    var gainP8 = C.val(p8.mediapipe.root) - C.val(p8.full.root), gainP12 = C.val(p12.mediapipe.root) - C.val(p12.full.root);
+    function moved(g) { return g > 0 ? "gains " + C.fmt(g, 1) : g < 0 ? "loses " + C.fmt(-g, 1) : "changes nothing"; }
+    text("tk-body", "MediaPipe is about " + C.fmt(o.mediapipe_p8_root_mm) + " mm off per joint on the arms. The SMPL-X fit in full mode " + moved(gainP8) + " mm there (" + C.fmt(p8.full.root) +
+      ") but " + moved(gainP12) + " mm on arms and legs together (" + C.fmt(p12.full.root) + " against " + C.fmt(p12.mediapipe.root) + " for MediaPipe). Most of the error is the whole body turned the wrong way (about " + C.fmt(o.rotation_share_mm) + " mm of it, median " + C.fmt(o.mediapipe_median_deg, 1) + " degrees).");
 
     var cc = b.corrections.filter(function (c) { return c.id !== "full"; });
     var ws = C.val(b.verdict_mm.works_max_rise), fs = C.val(b.verdict_mm.fails_min_rise);
@@ -272,7 +276,7 @@
       groups: ["all", "contact", "no_contact"].map(function (s) {
         var z = o.r3_lateral_z[s];
         return { label: setShort[s], bars: [
-          { label: "sideways", value: z.lateral_mm, cls: C.barClass(z.lateral_mm, works, false), tip: C.tipText("R3 sideways error, " + setShort[s], z.lateral_mm, "mm", C.barClass(z.lateral_mm, works, false), 0) },
+          { label: "sideways", value: z.lateral_mm, cls: C.barClass(z.lateral_mm, works, false, o.centre_fails_mm), tip: C.tipText("R3 sideways error, " + setShort[s], z.lateral_mm, "mm", C.barClass(z.lateral_mm, works, false, o.centre_fails_mm), 0) },
           { label: "depth", value: z.z_mm, cls: "neutral", tip: C.tipText("R3 depth error (negative = too near), " + setShort[s], z.z_mm, "mm", null, 0) },
         ] };
       }),
@@ -328,7 +332,7 @@
       lines: [{ value: k.f1_bar, label: "0.7: works" }, { value: k.f1_fail, label: "0.4: fails below" }], max: 1, digits: 2, height: 280, labelBars: false,
     });
     grouped($("ch-kappa"), {
-      groups: m.map(function (x) { var c = C.barClass(x.kappa, k.kappa_bar, true); return { label: x.id, bars: [{ label: "kappa", value: x.kappa, cls: c, tip: C.tipText(x.id + " kappa", x.kappa, "", c, 2) }] }; }),
+      groups: m.map(function (x) { var c = vcls(x); return { label: x.id, bars: [{ label: "kappa", value: x.kappa, cls: c, tip: C.tipText(x.id + " kappa", x.kappa, "", c, 2) }] }; }),
       lines: [{ value: k.kappa_bar, label: "0.5: works" }], min: -0.2, max: 1, digits: 2, height: 280, labelBars: false,
     });
     table($("contact-table"), ["Method", "Definition", "Precision", "Recall", "F1", "Kappa", "Windows (true: " + C.fmt(k.gt_windows) + ")", "Matched", "Verdict (O4 / O3 masks)"],

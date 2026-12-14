@@ -76,3 +76,13 @@ test('tipText names the value, the pass/fail word and the source', () => {
   const noSrc = C.tipText('x', 5, 'mm');
   assert.deepEqual(noSrc, ['x: 5.00 mm']);
 });
+
+test('barClass with a fail bar returns review between the two bars', () => {
+  assert.equal(C.barClass(100, 150, false, 300), 'pass');
+  assert.equal(C.barClass(221, 150, false, 300), 'review');
+  assert.equal(C.barClass(350, 150, false, 300), 'fail');
+  assert.equal(C.barClass(350, 150, false), 'fail');
+  assert.equal(C.barClass(0.6, 0.5, true), 'pass');
+  assert.equal(C.barClass(0.22, 0.5, true, 0.1), 'review');
+  assert.equal(C.barClass(0.05, 0.5, true, 0.1), 'fail');
+});

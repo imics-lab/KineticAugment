@@ -1,6 +1,6 @@
 # demo/adl_viewer/
 
-Local web viewer for the CORE4D ground truth next to every extraction method's output, plus the four ETRI-Activity3D clips (no ground truth: GT layers absent) (work in progress).
+Local web viewer for the CORE4D ground truth next to every extraction method's output, plus the four ETRI-Activity3D clips (no ground truth: GT layers absent).
 Serve with `python3 -m http.server 8791 --directory demo/adl_viewer`.
 
 | Item | Description |
@@ -11,7 +11,7 @@ Serve with `python3 -m http.server 8791 --directory demo/adl_viewer`.
 | `compare_core.js` | Pure helpers of the comparison page (number formatting, verdict classes, chart scales), browser global `CompareCore` and `require`-able (tested by `tests/js/compare_core.test.js`) |
 | `index.html` | Clip viewer page: clip list, video with overlays, 3D view, contact timeline, metrics strip |
 | `viewer.js` | Page logic (ES module): loading, overlays, playback sync, timeline, selectors |
-| `scene3d.js` | three.js scene (ES module): GT and estimated body, GT and estimated object, contact rings, floor |
+| `scene3d.js` | three.js scene (ES module, imported lazily so the page works without the CDN): GT and estimated body, GT and estimated object, contact rings, floor |
 | `core.js` | Pure logic, browser global `AdlCore` and `require`-able (tested by `tests/js/adl_viewer.test.js`) |
 | `style.css` | Page styles |
 | `index.md` | This index |

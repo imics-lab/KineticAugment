@@ -537,6 +537,13 @@ def etri_rows(m):
     """The six-row ETRI versus CORE4D table. CORE4D numbers come from the metrics files."""
     body, obj, o3d, con = m["body"], m["objects"], m["objects3d"], m["contact"]
     f = "{:.2f}".format
+
+    def signed(v):
+        return "{:+.2f}".format(v).replace("-", "\u2212")
+
+    def signed_int(v):
+        return "{:d}".format(round(v)).replace("-", "\u2212")
+
     o3c = obj.raw("pooled_by_set.contact.O3.median_iou")
     o3n = obj.raw("pooled_by_set.no_contact.O3.median_iou")
     o4c = obj.raw("pooled_by_set.contact.O4.median_iou")
@@ -552,6 +559,8 @@ def etri_rows(m):
     c2k = con.raw("variants.o4fb.methods.C2.raw.kappa")
     d_in = body.raw("arm_bar.vs_input_delta_mm")
     d_gt = body.raw("arm_bar.vs_gt_delta_mm")
+    sg_d = body.raw("verdicts.b1_savgol.p22_root_mpjpe_delta_mm")
+    oe_d = body.raw("verdicts.b1_one_euro.p22_root_mpjpe_delta_mm")
     acc_raw = body.raw("verdicts.b1_savgol.target.raw")
     acc_fix = body.raw("verdicts.b1_savgol.target.fixed")
     head_raw = body.raw("verdicts.b2_head_clamp.target.raw")
@@ -593,8 +602,8 @@ def etri_rows(m):
             "id": "B-1",
             "question": "Are the head clamp and smoothing safe?",
             "etri": "Needs owner review: smoothing cost +5 to +27 mm against a noisy input; clamp helps one clip.",
-            "core4d": "Smoothing: jitter error %s to %s m/s^2 at about 1 mm cost. Head clamp: %s to %s mm."
-            % (f(acc_raw), f(acc_fix), f(head_raw), f(head_fix)),
+            "core4d": "Smoothing: jitter error %s to %s m/s^2; 22-joint root-relative error %s mm with Savitzky-Golay, %s mm with one-euro. Head clamp: %s to %s mm."
+            % (f(acc_raw), f(acc_fix), signed(sg_d), signed(oe_d), f(head_raw), f(head_fix)),
             "outcome": "Splits",
             "kind": "split",
             "changed": "Smoothing is safe for body joints; the head clamp is safe but inert. ETRI's hand and floor costs are untested on CORE4D.",
@@ -607,8 +616,8 @@ def etri_rows(m):
             "id": "R-1",
             "question": "Is the 3D box good enough for x and y, z not trusted?",
             "etri": "Depth fit fails (gain -1% to 17% over constant depth); recommend x,y only.",
-            "core4d": "Depth gain %s; on contact frames signed z error %d mm and lateral error %d mm (bar 150 mm)."
-            % (f(gain), round(-zc), round(latc)),
+            "core4d": "Depth gain %s; on contact frames signed z error %s mm (negative is too close to the camera) and lateral error %d mm (bar 150 mm)."
+            % (f(gain), signed_int(zc), round(latc)),
             "outcome": "Confirms z; x,y not tested",
             "kind": "confirmed",
             "changed": "z is wrong as ETRI said. The lateral figure is an upper bound that still includes the z error; image-plane error was not measured.",

@@ -148,9 +148,21 @@
   ];
   var BODIES = ["full", "arms", "mediapipe", "b1_one_euro", "b2_head_clamp", "b3_foot_pin"];
   var MASK_SOURCES = ["o3", "o4fb"];
+  var SOURCE_LABELS = { o3: "O3: SAM 2 mask", o4fb: "O4: SAM 2 + person filter (ETRI: O4)" };
   var REPRS = ["R1", "R2", "R3", "R4"];
   var METHODS = ["C1", "C1_any", "C2", "C3", "C3_3D", "C4", "C4_alt"];
   var DEFAULTS = { body: "full", source: "o3", repr: "R3", method: "C1" };
+
+  // Mask source to show for a clip: keep `current` when the clip has contact methods under it,
+  // otherwise the first source that does (ETRI has contact only under o4fb), else `current`.
+  function chooseSource(contact, current, sources) {
+    var by = contact && contact.methods;
+    if (!by) return current;
+    function has(k) { return !!by[k] && Object.keys(by[k]).some(function (m) { return !!by[k][m]; }); }
+    if (has(current)) return current;
+    for (var i = 0; i < sources.length; i++) if (has(sources[i])) return sources[i];
+    return current;
+  }
 
   // Metrics strip: [{label, value}] picked from the view's nested metrics for the selected
   // estimated body. Anything absent is left out.
@@ -187,7 +199,7 @@
     overlaySize: overlaySize, column: column, timelineRows: timelineRows, toCanvas: toCanvas, boxToCanvas: boxToCanvas,
     camToThree: camToThree, flipRot: flipRot, poseRows: poseRows, isPoint: isPoint, bones: bones, hasHands: hasHands,
     BOX_COLORS: BOX_COLORS, BOX_LABELS: BOX_LABELS, COLORS: COLORS, LEGEND: LEGEND, BODIES: BODIES,
-    MASK_SOURCES: MASK_SOURCES, REPRS: REPRS, METHODS: METHODS, DEFAULTS: DEFAULTS,
+    MASK_SOURCES: MASK_SOURCES, SOURCE_LABELS: SOURCE_LABELS, chooseSource: chooseSource, REPRS: REPRS, METHODS: METHODS, DEFAULTS: DEFAULTS,
     metricEntries: metricEntries,
   };
   if (typeof window !== "undefined") window.AdlCore = api;

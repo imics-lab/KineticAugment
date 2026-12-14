@@ -46,11 +46,18 @@
   }
 
   // A value against a drawn bar. higherIsBetter: score at or above the bar passes; otherwise at or below.
-  function barClass(value, bar, higherIsBetter) {
+  // With a failBar, values between the two bars are "review" and only values beyond failBar fail.
+  function barClass(value, bar, higherIsBetter, failBar) {
     value = val(value); bar = val(bar);
     if (typeof value !== "number" || !isFinite(value)) return "review";
     var ok = higherIsBetter ? value >= bar : value <= bar;
-    return ok ? "pass" : "fail";
+    if (ok) return "pass";
+    // Optional drawn fail bar: between the two bars the result is undecided, not failed.
+    if (failBar !== undefined && failBar !== null) {
+      var fb = val(failBar);
+      if (typeof fb === "number" && isFinite(fb) && (higherIsBetter ? value >= fb : value <= fb)) return "review";
+    }
+    return "fail";
   }
 
   var CLASS_LABEL = { pass: "passes", fail: "fails", review: "undecided" };

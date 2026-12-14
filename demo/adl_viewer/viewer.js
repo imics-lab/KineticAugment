@@ -1,6 +1,5 @@
 // ADL viewer page: clip list, video with overlays, 3D scene, contact timeline, metrics strip.
 // Data comes from scripts/export_adl_viewer.py (data/index.json, data/views/<id>.json, ...).
-import { AdlScene } from "./scene3d.js";
 
 const C = window.AdlCore;
 const $ = (id) => document.getElementById(id);
@@ -29,9 +28,9 @@ let sceneError = null;
 let lastDrawn = -1;
 const ROW_H = 16, LABEL_W = 118, PAD_T = 4, AXIS_H = 16;
 
-function fillSelect(sel, values, current) {
+function fillSelect(sel, values, current, labels) {
   sel.innerHTML = "";
-  values.forEach((v) => { const o = document.createElement("option"); o.value = v; o.textContent = v; sel.appendChild(o); });
+  values.forEach((v) => { const o = document.createElement("option"); o.value = v; o.textContent = (labels && labels[v]) || v; sel.appendChild(o); });
   sel.value = current;
 }
 
@@ -39,7 +38,7 @@ function swatch(color) { return '<span class="sw" style="background:' + color + 
 
 function buildControls() {
   fillSelect(els.selBody, C.BODIES, state.sel.body);
-  fillSelect(els.selSource, C.MASK_SOURCES, state.sel.source);
+  fillSelect(els.selSource, C.MASK_SOURCES, state.sel.source, C.SOURCE_LABELS);
   fillSelect(els.selRepr, C.REPRS, state.sel.repr);
   fillSelect(els.selMethod, C.METHODS, state.sel.method);
   const items = [
@@ -137,6 +136,9 @@ async function loadClip(id) {
     els.excluded.textContent = "Excluded from scoring: " + (view.excluded_reason || "wrong person");
   } else els.excluded.hidden = true;
   applyVideoSize(view);
+  // Keep the chosen mask source when the clip has contact under it; otherwise switch to one that does.
+  state.sel.source = C.chooseSource(view.contact, state.sel.source, C.MASK_SOURCES);
+  els.selSource.value = state.sel.source;
   rebuildRows();
   renderMetrics();
   await loadVideo(view, stale);
@@ -458,7 +460,8 @@ els.timeline.addEventListener("pointerup", () => { dragging = false; });
 window.addEventListener("resize", () => { rebuildRows(); redraw(); });
 
 // selectors
-function onSelect() {
+function onSelect(ev) {
+  if (ev && ev.target && ev.target.blur) ev.target.blur();   // give the arrow keys and Space back
   state.sel = { body: els.selBody.value, source: els.selSource.value, repr: els.selRepr.value, method: els.selMethod.value };
   rebuildRows();
   renderMetrics();
@@ -471,11 +474,15 @@ els.resetCam.addEventListener("click", () => scene && scene.resetCamera());
 
 async function main() {
   buildControls();
+  // three.js comes from a CDN; import it lazily so the video, overlays and timeline still work offline.
   try {
+    const { AdlScene } = await import("./scene3d.js");
     scene = new AdlScene(els.scene);
   } catch (e) {
     sceneError = e;
-    showMessage("3D view unavailable (" + e.message + "). The video and timeline still work.");
+    scene = null;
+    els.scene.textContent = "3D view unavailable (" + (e && e.message ? e.message : e) + "). It needs three.js from the internet; the video, overlays and timeline still work.";
+    els.scene.classList.add("scene-off");
   }
   try {
     const r = await fetch("data/index.json");

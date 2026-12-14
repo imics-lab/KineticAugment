@@ -116,3 +116,5 @@ span.sw { background: var(--c); }
 .chip2.o-overturned { background: #7b3fa0; color: #fff; }
 .chip2.o-split { background: #e6f2f3; color: #07494f; border: 1.5px solid #0b6e78; }
 .chip2.o-open { background: #eceef2; color: #444b57; border: 1.5px dotted #6b7280; }
+
+#scene.scene-off { display: flex; align-items: center; justify-content: center; padding: 16px; text-align: center; font-size: 13px; color: #6b5a1e; }
