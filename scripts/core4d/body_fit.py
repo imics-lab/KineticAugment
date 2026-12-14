@@ -205,6 +205,27 @@ def gt_stance(gt_feet, fps, ok):
 
 # --------------------------------------------------------------------------------------------
 # One view
+def method_positions(ctx, ctx_a, up_cam, mp_world):
+    """
+    Per-method joint positions, as `score_view` scores them: ``(var, pos, touched)``. ``var`` maps
+    each full-mode variant to its (rotations, transl); ``pos`` maps every method in ``METHODS`` to
+    (T, 22, 3) camera-frame joints (MediaPipe from ``mp_world``, arms from ``ctx_a``); ``touched``
+    is the B2 head-clamp mask. ``ctx`` / ``ctx_a`` are the full / arms-mode `FitCtx`.
+    """
+    r0, t0 = ctx.clip.rotations, ctx.clip.transl
+    var = {"full": (r0, t0)}
+    var["b1_one_euro"] = bc.apply_b1(ctx, r0, t0, "one_euro")
+    var["b1_savgol"] = bc.apply_b1(ctx, r0, t0, "savgol")
+    r2, tr2, touched = bc.apply_b2(ctx, r0, t0)
+    var["b2_head_clamp"] = (r2, tr2)
+    var["b3_foot_pin"] = bc.apply_b3(ctx, r0, t0)[:2]
+    var["b3_foot_pin_gtup"] = apply_b3_up(ctx, r0, t0, up_cam)[:2]
+    pos = {m: to_joints(ctx.joints(*rt)[0]) for m, rt in var.items()}
+    pos["arms"] = to_joints(ctx_a.joints(ctx_a.clip.rotations, ctx_a.clip.transl)[0])
+    pos["mediapipe"] = mp_joints(np.asarray(mp_world, dtype=np.float64))
+    return var, pos, touched
+
+
 # --------------------------------------------------------------------------------------------
 def fit_view(view, root, models, out_dir):
     """Fit both modes, write the caches and return the objects scoring and rendering need."""
@@ -240,20 +261,11 @@ def score_view(view, root, models, out_dir, refit):
     T = len(gt)
     assert len(clip.body_ok) == T == len(result.frames), (len(clip.body_ok), T)
     ctx = FitCtx(models, clip)
+    ctx_a = FitCtx(models, clip_a)
     fps = float(clip.fps)
     r0, t0 = clip.rotations, clip.transl
-    var = {"full": (r0, t0)}
-    var["b1_one_euro"] = bc.apply_b1(ctx, r0, t0, "one_euro")
-    var["b1_savgol"] = bc.apply_b1(ctx, r0, t0, "savgol")
-    r2, tr2, touched = bc.apply_b2(ctx, r0, t0)
-    var["b2_head_clamp"] = (r2, tr2)
-    var["b3_foot_pin"] = bc.apply_b3(ctx, r0, t0)[:2]
-    var["b3_foot_pin_gtup"] = apply_b3_up(ctx, r0, t0, up_cam)[:2]
-    ctx_a = FitCtx(models, clip_a)
-    pos = {m: to_joints(ctx.joints(*rt)[0]) for m, rt in var.items()}
-    pos["arms"] = to_joints(ctx_a.joints(clip_a.rotations, clip_a.transl)[0])
     mp_world = np.asarray(inputs.hands.pose_world, dtype=np.float64)
-    pos["mediapipe"] = mp_joints(mp_world)
+    var, pos, touched = method_positions(ctx, ctx_a, up_cam, mp_world)
     gt22 = gt[:, :22]
 
     flag = np.zeros(T, bool)

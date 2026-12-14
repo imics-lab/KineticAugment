@@ -267,3 +267,6 @@ docs/Resume_Handoff.md
 /.venv-objects
 /external/*
 !/external/index.md
+
+# ADL viewer: generated data (dataset video, SMPL-X-derived joints), see scripts/export_adl_viewer.py
+/demo/adl_viewer/data/
