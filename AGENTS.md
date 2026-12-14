@@ -78,6 +78,10 @@ Round-trip and augmentation viewer: follow `demo/round_trip/README.md` (export a
 `scripts/export_round_trip_demo.py`, then `python3 -m http.server --directory demo/round_trip`).
 Needs all model files and an internet connection (three.js from a CDN).
 
+ADL viewer: `PYTHONPATH=src python scripts/export_adl_viewer.py` and `python scripts/build_adl_compare.py`, then
+`python3 -m http.server 8791 --directory demo/adl_viewer` (CORE4D GT vs every extraction method, 3D view, contact
+timeline, methods comparison page; needs the model files, the CORE4D/ETRI experiment outputs and internet for three.js/D3).
+
 Augmentation Lab: `kinetic-lab` starts a local web page for comparing augmentations (needs
 `pip install -e '.[smplx,lab]'` and the model files). See `docs/augmentation-lab.md`.
 
@@ -127,6 +131,7 @@ Augmentation Lab: `kinetic-lab` starts a local web page for comparing augmentati
 - [`data/test_output/videos/index.md`](data/test_output/videos/index.md)
 - [`data/wlasl/index.md`](data/wlasl/index.md)
 - [`demo/index.md`](demo/index.md)
+- [`demo/adl_viewer/index.md`](demo/adl_viewer/index.md)
 - [`demo/etri_viewer/index.md`](demo/etri_viewer/index.md)
 - [`demo/round_trip/index.md`](demo/round_trip/index.md)
 - [`docs/index.md`](docs/index.md)
