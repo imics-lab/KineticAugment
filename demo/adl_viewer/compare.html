@@ -28,7 +28,7 @@
     <div><b>Error in mm</b> average distance between an estimated joint and the true one. <b>Root-relative:</b> both bodies are moved so the hips coincide first. <b>PA</b> (Procrustes-aligned): also best rotation, scale and shift removed, so only the pose shape is left. <b>Rotation-only:</b> only the best whole-body rotation removed.</div>
     <div><b>IoU</b> (intersection over union) how much a predicted object mask overlaps the true one: 1 is perfect, 0 is no overlap. <b>Recall</b> how often a visible object is found at all.</div>
     <div><b>F1</b> balance of false alarms and misses for contact. <b>Cohen's kappa</b> agreement beyond chance: 0 is guessing, 1 is perfect.</div>
-    <div><b>Colours</b> <span class="sw pass"></span> passes the bar <span class="sw fail"></span> fails <span class="sw review"></span> undecided <span class="sw neutral"></span> no pass rule. Dashed lines are the pass bars. Hover a bar to see its value and the file and key it came from.</div>
+    <div><b>Colours</b> (from the pass rule in the metrics files; tool boxes and cards use the file's verdict) <span class="sw pass"></span> passes the bar <span class="sw fail"></span> fails <span class="sw review"></span> undecided <span class="sw neutral"></span> no pass rule. Dashed lines are the pass bars. Hover a bar to see its value and the file and key it came from.</div>
   </section>
 
   <section id="tools">
@@ -100,6 +100,7 @@
   <section id="verdicts">
     <h2>6 &middot; Do the ETRI verdicts survive ground truth?</h2>
     <p class="takeaway" id="tk-verdicts"></p>
+    <div class="legendline" id="verdict-legend"></div>
     <div id="verdict-table" class="tablewrap"></div>
   </section>
 

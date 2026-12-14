@@ -372,7 +372,6 @@ TOOLS = [
         "lane": "body",
         "gives": "33 body landmarks and 21 per hand, in metres around the hips and in the image.",
         "verdict": "Usable, but about {mp_p8:.0f} mm off per joint; about {rot_share:.0f} mm of that is the whole body turned the wrong way.",
-        "cls": "mixed",
         "source": DOC_CORE4D + "#Body: MediaPipe and the SMPL-X fit against GT",
     },
     {
@@ -381,7 +380,6 @@ TOOLS = [
         "lane": "body",
         "gives": "A full 3D body (55 joints) fitted to the landmarks.",
         "verdict": "Not better than its input (legs-and-arms group {full_p12:.0f} vs {mp_p12:.0f} mm); orientation is {full_deg:.1f} degrees off.",
-        "cls": "mixed",
         "source": DOC_CORE4D + "#Body: MediaPipe and the SMPL-X fit against GT",
     },
     {
@@ -390,7 +388,6 @@ TOOLS = [
         "lane": "body",
         "gives": "Only the arms and shoulders are fitted; the rest stays as MediaPipe has it.",
         "verdict": "Close to its input but no more accurate; the 10 mm arm bar measures closeness, not accuracy.",
-        "cls": "mixed",
         "source": DOC_CORE4D + "#Arm bar",
     },
     {
@@ -399,7 +396,6 @@ TOOLS = [
         "lane": "body",
         "gives": "Removes frame-to-frame jitter in the fitted joints.",
         "verdict": "Works: acceleration error {b1_raw:.2f} to {b1_fix:.2f} m/s^2, accuracy unchanged ({b1_d:+.2f} mm).",
-        "cls": "pass",
         "source": DOC_CORE4D + "#Corrections B1 to B3",
     },
     {
@@ -407,8 +403,7 @@ TOOLS = [
         "name": "B2 head clamp",
         "lane": "body",
         "gives": "Stops the head from bending further than a person can.",
-        "verdict": "Safe but does nothing measurable (head error {b2_raw:.2f} to {b2_fix:.2f} mm).",
-        "cls": "fail",
+        "verdict": "Fails the rule because it does nothing measurable (it does no harm) (head error {b2_raw:.2f} to {b2_fix:.2f} mm).",
         "source": DOC_CORE4D + "#Corrections B1 to B3",
     },
     {
@@ -416,8 +411,7 @@ TOOLS = [
         "name": "B3 foot pin",
         "lane": "body",
         "gives": "Holds the feet still while they stand on the floor.",
-        "verdict": "Nominal gain (skate error {b3_raw:.2f} to {b3_fix:.2f} mm per frame); the fit has no global translation to fix.",
-        "cls": "mixed",
+        "verdict": "Passes the bar, but the gain is nominal (skate error {b3_raw:.2f} to {b3_fix:.2f} mm per frame); the fit has no global translation to fix.",
         "source": DOC_CORE4D + "#Corrections B1 to B3",
     },
     {
@@ -426,7 +420,6 @@ TOOLS = [
         "lane": "object",
         "gives": "Finds each hand, the object it holds, and a contact class (object, body, none).",
         "verdict": "Its object box is good only when the hand really is on the object; its contact class is the best single flag but weak.",
-        "cls": "mixed",
         "source": DOC_CORE4D + "#Objects: O1 to O4 against GT masks",
     },
     {
@@ -434,8 +427,7 @@ TOOLS = [
         "name": "SAM 2 (O3, O4)",
         "lane": "object",
         "gives": "Turns a box into a pixel mask and follows it through the clip. O3 uses Hands23 boxes; O4 also removes boxes that look like the person.",
-        "verdict": "O3 works when the hand is on the object (IoU {o3c:.2f}); O4 loses the object (IoU {o4c:.2f}).",
-        "cls": "mixed",
+        "verdict": "O3 fails the rule over all frames but works when the hand is on the object (IoU {o3c:.2f}); O4 loses the object (IoU {o4c:.2f}).",
         "source": DOC_CORE4D + "#Objects: O1 to O4 against GT masks",
     },
     {
@@ -444,7 +436,6 @@ TOOLS = [
         "lane": "object",
         "gives": "A depth map from one colour image (relative, not in metres).",
         "verdict": "Cannot be lined up with true depth on a person (gain {gain:.2f} over a constant); z is not trusted.",
-        "cls": "fail",
         "source": DOC_CORE4D + "#Depth alignment",
     },
     {
@@ -453,7 +444,6 @@ TOOLS = [
         "lane": "object",
         "gives": "R1 point on the hand; R2 centre of the depth-lifted mask; R3 oriented box; R4 object pose fixed in the wrist frame.",
         "verdict": "All four fail the 150 mm centre bar (R3 best at {r3_all:.0f} mm over all frames).",
-        "cls": "fail",
         "source": DOC_CORE4D + "#Centre error",
     },
     {
@@ -462,10 +452,42 @@ TOOLS = [
         "lane": "object",
         "gives": "C1 Hands23 class with hysteresis; C2 mask overlap; C3 2D distance to mask; C3-3D 3D distance; C4 majority vote.",
         "verdict": "None works as a detector; C1 alone is the best (F1 {c1f:.2f}, kappa {c1k:.2f}), fusing makes it worse.",
-        "cls": "fail",
         "source": DOC_CORE4D + "#Contact: C1 to C4-alt against GT",
     },
 ]
+
+
+VERDICT_CLASS = {"works": "pass", "fails": "fail"}
+
+
+def rollup(verdicts):
+    """Combine verdict words: all works -> pass, all fails -> fail, anything else -> review."""
+    classes = {VERDICT_CLASS.get(v, "review") for v in verdicts}
+    return classes.pop() if len(classes) == 1 else "review"
+
+
+def tool_class(tool_id, m):
+    """Colour class of a tool from the verdicts in the metrics files (one source of truth).
+
+    Tools without a verdict in any metrics file get "neutral" (no pass rule).
+    Returns (class, text naming where it came from).
+    """
+    body, obj, o3d, con = m["body"], m["objects"], m["objects3d"], m["contact"]
+    b_key = {"b1": "b1_one_euro", "b2": "b2_head_clamp", "b3": "b3_foot_pin"}
+    if tool_id in b_key:
+        path = "verdicts.%s.verdict" % b_key[tool_id]
+        return rollup([body.raw(path)]), "%s#%s" % (body.label, path)
+    if tool_id == "sam2":
+        path = "pooled_by_set.all.O3.verdict"
+        return rollup([obj.raw(path)]), "%s#%s" % (obj.label, path)
+    if tool_id == "r":
+        base = "variants.o4fb.verdicts.all."
+        verdicts = [o3d.raw("%s%s.verdict" % (base, r)) for r in REPS]
+        return rollup(verdicts), "%s#%s{r1..r4}.verdict" % (o3d.label, base)
+    if tool_id == "c":
+        verdicts = [con.raw("variants.o4fb.methods.%s.raw.verdict" % k) for k in CONTACT_METHODS]
+        return rollup(verdicts), con.label + "#variants.o4fb.methods.*.raw.verdict"
+    return "neutral", "no pass rule in the metrics files"
 
 
 def build_tools(m):
@@ -496,9 +518,19 @@ def build_tools(m):
     for tool in TOOLS:
         card = dict(tool)
         card["verdict"] = tool["verdict"].format(**vals)
-        card["source"] = tool["source"] + "; numbers from the metrics files listed in meta"
+        card["cls"], card["cls_source"] = tool_class(tool["id"], m)
+        card["source"] = tool["source"] + "; colour from " + card["cls_source"]
         cards.append(card)
     return {"cards": cards}
+
+
+OUTCOME_KINDS = [
+    {"id": "confirmed", "label": "Confirmed"},
+    {"id": "partly_overturned", "label": "Partly overturned"},
+    {"id": "overturned", "label": "Overturned"},
+    {"id": "split", "label": "Split (part holds, part does not)"},
+    {"id": "open", "label": "Left open"},
+]
 
 
 def etri_rows(m):
@@ -533,7 +565,7 @@ def etri_rows(m):
             "core4d": "O3 mask IoU is %s with the hand on the object and %s without."
             % (f(o3c), f(o3n)),
             "outcome": "Leaves open",
-            "cls": "mixed",
+            "kind": "open",
             "changed": "CORE4D has one rigid object, so it cannot name the ETRI object. It shows a hand-on-object gate is needed when someone else can hold the object.",
             "sources": src(
                 obj.label + "#pooled_by_set.contact.O3.median_iou",
@@ -548,7 +580,7 @@ def etri_rows(m):
             "core4d": "O4 IoU %s on contact frames against O3 %s; leak %s vs %s."
             % (f(o4c), f(o3c), f(o4leak), f(o3leak)),
             "outcome": "Overturns (large rigid objects)",
-            "cls": "fail",
+            "kind": "overturned",
             "changed": "O4 leaks less because it throws the object away with the body. Use O3 for large rigid objects; ETRI garments still need a check.",
             "sources": src(
                 obj.label + "#pooled_by_set.contact.O4.median_iou",
@@ -564,7 +596,7 @@ def etri_rows(m):
             "core4d": "Smoothing: jitter error %s to %s m/s^2 at about 1 mm cost. Head clamp: %s to %s mm."
             % (f(acc_raw), f(acc_fix), f(head_raw), f(head_fix)),
             "outcome": "Splits",
-            "cls": "mixed",
+            "kind": "split",
             "changed": "Smoothing is safe for body joints; the head clamp is safe but inert. ETRI's hand and floor costs are untested on CORE4D.",
             "sources": src(
                 body.label + "#verdicts.b1_savgol.target",
@@ -578,7 +610,7 @@ def etri_rows(m):
             "core4d": "Depth gain %s; on contact frames signed z error %d mm and lateral error %d mm (bar 150 mm)."
             % (f(gain), round(-zc), round(latc)),
             "outcome": "Confirms z; x,y not tested",
-            "cls": "fail",
+            "kind": "confirmed",
             "changed": "z is wrong as ETRI said. The lateral figure is an upper bound that still includes the z error; image-plane error was not measured.",
             "sources": src(
                 o3d.label + "#depth_alignment.a_fit_body.common_frames.gain_over_constant",
@@ -592,7 +624,7 @@ def etri_rows(m):
             "core4d": "C1 F1 %s, kappa %s; C2 kappa %s; C4 vote F1 %s, kappa %s."
             % (f(c1f), f(c1k), f(c2k), f(c4f), f(c4k)),
             "outcome": "Partly overturns",
-            "cls": "fail",
+            "kind": "partly_overturned",
             "changed": "Keep C1 alone as a soft cue; drop C2 (below chance); fusing hurts. Windows flicker (165 for 63 GT windows).",
             "sources": src(
                 con.label + "#variants.o4fb.methods.C1.raw",
@@ -607,7 +639,7 @@ def etri_rows(m):
             "core4d": "Against the input: %+.1f mm (exceeded). Against GT: %+.1f mm (full is better)."
             % (d_in, d_gt),
             "outcome": "Number confirmed, use overturned",
-            "cls": "mixed",
+            "kind": "split",
             "changed": "The bar measures distance from the input, not accuracy. The real problem is global orientation, not arm drift.",
             "sources": src(body.label + "#arm_bar"),
         },
@@ -637,6 +669,7 @@ def build(root):
         "contact": build_contact(m),
         "etri": build_etri(etri),
         "etri_vs_core4d": etri_rows(m),
+        "outcome_kinds": OUTCOME_KINDS,
     }
 
 

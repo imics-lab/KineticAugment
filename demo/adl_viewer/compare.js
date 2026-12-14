@@ -150,7 +150,7 @@
     labels.forEach(function (l) {
       var n = node(x, y2, 124, 70, l[0], l[1], l[2]); arrow(prev, n); prev = n; x += 124 + 22;
     });
-    svg.append("text").attr("class", "node-s").attr("x", 4).attr("y", 292).text("Depth is lined up with the fitted body to put the object in 3D. Box colour is the verdict: green works, red fails, amber mixed. Hover a box for its verdict.");
+    svg.append("text").attr("class", "node-s").attr("x", 4).attr("y", 292).text("Depth is lined up with the fitted body to put the object in 3D. Box colour is the verdict in the metrics files (green works, red fails, amber undecided, grey no pass rule). Hover a box for its verdict.");
     svg.append("text").attr("class", "node-s").attr("x", 4).attr("y", 308).text("O1 Hands23 box, O2 filled and smoothed boxes, O3 SAM 2 masks from O1 boxes, O4 O3 with person-box filter and body points removed.");
   }
 
@@ -349,11 +349,11 @@
 
   // ---------------------------------------------------------------- 6 verdicts
 
-  function drawVerdicts(rows) {
-    var cls = { pass: "pass", fail: "fail", mixed: "review" };
-    text("tk-verdicts", "ETRI had no ground truth, so its verdicts were consistency checks. Against CORE4D: the depth z error is confirmed, O4 and the C1+C2 pairing are overturned (for large rigid objects), the body corrections split, what the object is stays open, and the 10 mm arm bar number holds but is not a quality gate.");
+  function drawVerdicts(rows, kinds) {
+    $("verdict-legend").innerHTML = "<span>Outcome (the write-up\u2019s judgement, not a metric rule):</span>" + kinds.map(function (k) { return chip("o-" + k.id, k.label); }).join(" ");
+        text("tk-verdicts", "ETRI had no ground truth, so its verdicts were consistency checks. Against CORE4D: the depth z error is confirmed, O4 and the C1+C2 pairing are overturned (for large rigid objects), the body corrections split, what the object is stays open, and the 10 mm arm bar number holds but is not a quality gate.");
     table($("verdict-table"), ["Item", "Question", "ETRI verdict", "CORE4D result", "Outcome", "What changed"], rows.map(function (r) {
-      return [{ html: "<b>" + esc(r.id) + "</b>", title: r.sources.join("; ") }, esc(r.question), esc(r.etri), esc(r.core4d), chip(cls[r.cls] || "review", r.outcome), esc(r.changed)];
+      return [{ html: "<b>" + esc(r.id) + "</b>", title: r.sources.join("; ") }, esc(r.question), esc(r.etri), esc(r.core4d), chip("o-" + r.kind, r.outcome), esc(r.changed)];
     }));
   }
 
@@ -374,7 +374,7 @@
     o3.etri_gain_range = gv.length ? [Math.min.apply(null, gv), Math.max.apply(null, gv)] : [NaN, NaN];
     drawR3d(o3);
     drawContact(d.contact);
-    drawVerdicts(d.etri_vs_core4d);
+    drawVerdicts(d.etri_vs_core4d, d.outcome_kinds);
     $("foot").innerHTML = "<b>Sources.</b> Metrics: " + d.meta.core4d_files.concat(d.meta.etri_files).map(esc).join(", ") + ". Write-ups: " + d.meta.docs.map(esc).join(", ") +
       ". " + esc(d.meta.note) + " Numbers marked “derived” show their formula on hover.";
   }

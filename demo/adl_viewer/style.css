@@ -111,3 +111,8 @@ span.sw { background: var(--c); }
 .node-box { fill: #fff; stroke: var(--c, var(--muted)); stroke-width: 2.5; }
 .node-t { font-size: 12px; font-weight: 700; } .node-s { font-size: 10.5px; fill: var(--muted); }
 .lane-t { font-size: 11px; font-weight: 700; fill: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+.chip2.o-confirmed { background: #fff; color: #0b6e78; border: 1.5px solid #0b6e78; }
+.chip2.o-partly_overturned { background: #fff; color: #7b3fa0; border: 1.5px dashed #7b3fa0; }
+.chip2.o-overturned { background: #7b3fa0; color: #fff; }
+.chip2.o-split { background: #e6f2f3; color: #07494f; border: 1.5px solid #0b6e78; }
+.chip2.o-open { background: #eceef2; color: #444b57; border: 1.5px dotted #6b7280; }

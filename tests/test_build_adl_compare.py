@@ -188,3 +188,52 @@ def test_main_reports_missing_file_and_writes_nothing(tmp_path, capsys):
     code = bc.main(["--root", str(tmp_path), "--out", str(out)])
     assert code == 1 and not out.exists()
     assert "required metrics file not found" in capsys.readouterr().err
+
+
+def test_rollup_combines_verdicts():
+    assert bc.rollup(["works"]) == "pass"
+    assert bc.rollup(["fails", "fails"]) == "fail"
+    assert bc.rollup(["fails", "needs owner review"]) == "review"
+    assert bc.rollup(["works", "fails"]) == "review"
+
+
+def test_tool_class_comes_from_file_verdicts():
+    body = {
+        "verdicts": {
+            k: {"verdict": v}
+            for k, v in (
+                ("b1_one_euro", "works"),
+                ("b2_head_clamp", "works"),
+                ("b3_foot_pin", "fails"),
+            )
+        }
+    }
+    obj = {"pooled_by_set": {"all": {"O3": {"verdict": "fails"}}}}
+    o3d = {"variants": {"o4fb": {"verdicts": {"all": {r: {"verdict": "fails"} for r in bc.REPS}}}}}
+    methods = {k: {"raw": {"verdict": "fails"}} for k in bc.CONTACT_METHODS}
+    methods["C1"]["raw"]["verdict"] = "needs owner review"
+    con = {"variants": {"o4fb": {"methods": methods}}}
+    m = {
+        "body": bc.Metrics("b.json", body),
+        "objects": bc.Metrics("o.json", obj),
+        "objects3d": bc.Metrics("d.json", o3d),
+        "contact": bc.Metrics("c.json", con),
+    }
+    # the colour is whatever the file's verdict says, with no editorial override
+    assert bc.tool_class("b1", m)[0] == "pass"
+    assert bc.tool_class("b2", m)[0] == "pass"
+    assert bc.tool_class("b3", m)[0] == "fail"
+    assert bc.tool_class("sam2", m)[0] == "fail"
+    assert bc.tool_class("r", m)[0] == "fail"
+    cls, src = bc.tool_class("c", m)
+    assert cls == "review" and src.startswith("c.json#")
+    assert bc.tool_class("b2", m)[1] == "b.json#verdicts.b2_head_clamp.verdict"
+    # tools with no verdict in any file are neutral
+    for tid in ("mediapipe", "smplx_full", "smplx_arms", "hands23", "depth"):
+        assert bc.tool_class(tid, m)[0] == "neutral"
+
+
+def test_outcome_kinds_cover_table_rows_and_are_not_pass_fail():
+    kinds = {k["id"] for k in bc.OUTCOME_KINDS}
+    assert not kinds & {"pass", "fail", "review", "mixed"}
+    assert all("cls" not in t for t in bc.TOOLS)
