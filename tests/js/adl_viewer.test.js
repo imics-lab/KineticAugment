@@ -105,3 +105,15 @@ test('poseRows: a posed vertex equals the flipped camera-frame point R v + c', (
   const B = C.poseRows(I.map(() => [0, 0, 0]).map((_, i) => [0, 1, 2].map((j) => (i === j ? 1 : 0))), [0, 0, 0], [2, 3, 4]);
   assert.deepEqual([B[0][0], B[1][1], B[2][2]], [2, -3, -4]);
 });
+
+test('overlaySize keeps square crops and fits non-square videos', () => {
+  assert.deepEqual(C.overlaySize(undefined, 540), { w: 540, h: 540, aspect: 1 });
+  assert.deepEqual(C.overlaySize([540, 540], 540), { w: 540, h: 540, aspect: 1 });
+  const s = C.overlaySize([960, 540], 540);
+  assert.equal(s.w, 540);
+  assert.equal(s.h, 304);
+  assert.ok(Math.abs(s.aspect - 16 / 9) < 1e-9);
+  assert.deepEqual(C.overlaySize([0, 540], 540), { w: 540, h: 540, aspect: 1 });
+  // normalised (0.5, 0.5) of a 16:9 video lands in the middle of the canvas
+  assert.deepEqual(C.toCanvas([0.5, 0.5], s.w, s.h), [270, 152]);
+});

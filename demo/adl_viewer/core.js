@@ -62,6 +62,16 @@
     return rows;
   }
 
+  // Overlay canvas size for a video of [width, height] pixels: width fixed at `baseW`, height from the
+  // aspect ratio, so normalised coordinates cover the displayed video rect exactly. CORE4D views have
+  // no video_size (square crops). Anything unusable falls back to a square.
+  function overlaySize(videoSize, baseW) {
+    var w = baseW || 540;
+    if (!videoSize || !(videoSize[0] > 0) || !(videoSize[1] > 0)) return { w: w, h: w, aspect: 1 };
+    var aspect = videoSize[0] / videoSize[1];
+    return { w: w, h: Math.round(w / aspect), aspect: aspect };
+  }
+
   // Crop-normalised [0,1] point to canvas pixels; null in, null out.
   function toCanvas(p, w, h) {
     if (!p || p[0] == null || p[1] == null) return null;
@@ -174,7 +184,7 @@
 
   var api = {
     HANDS: HANDS, frameFromTime: frameFromTime, timeFromFrame: timeFromFrame, runs: runs,
-    column: column, timelineRows: timelineRows, toCanvas: toCanvas, boxToCanvas: boxToCanvas,
+    overlaySize: overlaySize, column: column, timelineRows: timelineRows, toCanvas: toCanvas, boxToCanvas: boxToCanvas,
     camToThree: camToThree, flipRot: flipRot, poseRows: poseRows, isPoint: isPoint, bones: bones, hasHands: hasHands,
     BOX_COLORS: BOX_COLORS, BOX_LABELS: BOX_LABELS, COLORS: COLORS, LEGEND: LEGEND, BODIES: BODIES,
     MASK_SOURCES: MASK_SOURCES, REPRS: REPRS, METHODS: METHODS, DEFAULTS: DEFAULTS,

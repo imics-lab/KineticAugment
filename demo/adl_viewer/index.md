@@ -1,6 +1,6 @@
 # demo/adl_viewer/
 
-Local web viewer for the CORE4D ground truth next to every extraction method's output (work in progress).
+Local web viewer for the CORE4D ground truth next to every extraction method's output, plus the four ETRI-Activity3D clips (no ground truth: GT layers absent) (work in progress).
 Serve with `python3 -m http.server 8791 --directory demo/adl_viewer`.
 
 | Item | Description |
@@ -15,3 +15,20 @@ Serve with `python3 -m http.server 8791 --directory demo/adl_viewer`.
 | `core.js` | Pure logic, browser global `AdlCore` and `require`-able (tested by `tests/js/adl_viewer.test.js`) |
 | `style.css` | Page styles |
 | `index.md` | This index |
+
+## ETRI clips (`etri_1`, `etri_10`, `etri_24`, `etri_29`)
+
+Exported by `PYTHONPATH=src nice -n 10 .venv/bin/python scripts/export_adl_viewer.py --etri`. No crop: 2D is
+normalised to the full 1920x1080 frame, the video is the full frame re-encoded to 960x540 (`video_size`
+in the view JSON lets the viewer size the overlay canvas). 3D is root-relative (mid-hip of each body) mm in
+MediaPipe-world axes (x right, y down, z forward, as CORE4D camera frame).
+
+| Schema key | ETRI source |
+|---|---|
+| `bodies.full` | FK of `cache/<n>_full.npz` (55 joints); `bodies.mediapipe` its `pose_world`; `b1_one_euro`, `b2_head_clamp`, `b3_foot_pin` = `body_corrections.apply_b*` on that fit |
+| `bodies.gt`, `bodies.arms`, `gt_object`, `two_d.gt_*`, `contact.gt` | null (no ground truth; arms mode is not cached) |
+| `objects.o3` / `objects.o4fb` | `objects3d` sources `o3` / `o4` (ETRI has no O4-with-O2-fallback; its O4 goes under `o4fb`) |
+| `R1` / `R2` / `R3` / `R4` | `r1_pred` / `centroid` / `sbox_{center,axes,half}` / track-median `r4_trans` carried through the wrist pose; all minus the fitted mid-hip |
+| `boxes.*.O1..O4` | `objects/<n>_tracks.npz` `<side>_{o1,o2,o3_box,o4_box}`; `person_box` likewise |
+| `contact.methods.o4fb.C*` | `contact/<n>_flags.npz` `hyst_*` (O4 mask, O2 box where none); `o3` has no contact methods |
+| `h23_class` | Hands23 contact label per anatomical hand (`contact.build_track`) |

@@ -278,7 +278,7 @@ export class AdlScene {
       const hi = {};
       [0, 1].forEach((h) => { if (mC && mC[h]) hi[wrists[h]] = C.COLORS.contactMethod; });
       this.estBody.update(td.bodies[sel.body][t], hi);
-    }
+    } else if (this.estBody) this.estBody.setVisible(false);   // this clip has no such body (null)
     // contact rings at the wrists: GT ring on the GT body, magenta ring on the estimated body
     [0, 1].forEach((h) => {
       const side = ["left", "right"][h];

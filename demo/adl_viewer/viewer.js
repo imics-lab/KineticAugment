@@ -14,7 +14,7 @@ const els = {
 };
 const octx = els.overlay.getContext("2d");
 const tctx = els.timeline.getContext("2d");
-const W = els.overlay.width, H = els.overlay.height;
+let W = els.overlay.width, H = els.overlay.height;   // set per clip by applyVideoSize
 
 const state = {
   index: [], view: null, frame: 0, rows: [],
@@ -136,6 +136,7 @@ async function loadClip(id) {
     els.excluded.hidden = false;
     els.excluded.textContent = "Excluded from scoring: " + (view.excluded_reason || "wrong person");
   } else els.excluded.hidden = true;
+  applyVideoSize(view);
   rebuildRows();
   renderMetrics();
   await loadVideo(view, stale);
@@ -144,6 +145,17 @@ async function loadClip(id) {
   if (stale()) return;
   els.video.addEventListener("loadedmetadata", () => redraw(), { once: true });
   redraw();
+}
+
+// Square crops (CORE4D) keep the 540 x 540 canvas; a wider video (ETRI, full frame) gets a canvas and
+// a video box of the same aspect, so normalised coordinates land on the displayed picture.
+function applyVideoSize(view) {
+  const s = C.overlaySize(view.video_size, 540);
+  W = s.w; H = s.h;
+  els.overlay.width = W; els.overlay.height = H;
+  const wrap = els.video.parentElement;
+  wrap.style.aspectRatio = s.w + " / " + s.h;
+  wrap.style.width = s.aspect > 1 ? "100%" : "";
 }
 
 // python3 -m http.server ignores Range requests, and Chrome cannot seek such a stream. The clips

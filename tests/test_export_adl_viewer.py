@@ -187,3 +187,48 @@ def test_hands_or_null_is_one_null_per_absent_hand():
     assert len(out[0][0]) == 21 and out[0][0][0] == [0.5, 0.5]
     assert len(out[1][1]) == 21
     json.dumps(out)
+
+
+def test_frame_norm_divides_by_the_full_frame():
+    out = ex.frame_norm(np.array([[960.0, 540.0], [1920.0, 1080.0]]), 1920, 1080)
+    np.testing.assert_allclose(out, [[0.5, 0.5], [1.0, 1.0]])
+    box = ex.frame_norm_box(np.array([[192.0, 108.0, 960.0, 540.0]]), 1920, 1080)
+    np.testing.assert_allclose(box, [[0.1, 0.1, 0.5, 0.5]])
+
+
+def test_etri_title_and_clip_table():
+    assert ex.etri_title("24", "Wiping the floor, kneeling") == (
+        "ETRI clip 24: Wiping the floor, kneeling"
+    )
+    assert set(ex.ETRI_CLIPS) == {"1", "10", "24", "29"}
+
+
+def test_r4_world_carries_the_track_median_through_the_wrist():
+    T = 8
+    rot = {0: np.tile(np.eye(3), (T, 1, 1)), 1: np.tile(np.eye(3), (T, 1, 1))}
+    # right wrist (side 1) rotated 90 degrees about z and translated per frame
+    rz = np.array([[0.0, -1, 0], [1, 0, 0], [0, 0, 1]])
+    rot[1] = np.tile(rz, (T, 1, 1))
+    pos = {0: np.zeros((T, 3)), 1: np.arange(T * 3, dtype=float).reshape(T, 3)}
+    r4 = np.tile([1.0, 0.0, 0.0], (T, 1))
+    track = np.array([-1, 0, 0, 0, 0, 0, 0, -1])
+    side = np.array([-1, 1, 1, 1, 1, 1, 1, -1], dtype=np.int8)
+    valid = track >= 0
+    out = ex.r4_world(r4, track, side, valid, valid.copy(), rot, pos)
+    assert np.isnan(out[0]).all() and np.isnan(out[7]).all()
+    # offset (1, 0, 0) through rz is (0, 1, 0), plus the wrist position
+    np.testing.assert_allclose(out[3], pos[1][3] + [0.0, 1.0, 0.0])
+
+
+def test_r4_world_skips_a_track_with_no_wrist_or_no_valid_frame():
+    T = 4
+    eye = np.tile(np.eye(3), (T, 1, 1))
+    args = (np.zeros((T, 3)), np.zeros(T, int), np.full(T, -1, np.int8))
+    out = ex.r4_world(
+        *args,
+        np.ones(T, bool),
+        np.ones(T, bool),
+        {0: eye, 1: eye},
+        {0: np.zeros((T, 3)), 1: np.zeros((T, 3))},
+    )
+    assert np.isnan(out).all()

@@ -6,6 +6,9 @@ Run from the repo root:
     PYTHONPATH=src nice -n 10 .venv/bin/python scripts/export_adl_viewer.py
         [--views ID ...] [--out demo/adl_viewer/data] [--skip-video] [--force]
 
+``--etri`` adds the four ETRI-Activity3D clips (``etri_1``, ``etri_10``, ``etri_24``, ``etri_29``: no
+ground truth, full-frame 2D, MediaPipe-world 3D); see ``export_etri_clip``. CORE4D output is unchanged.
+
 Writes ``<out>/index.json``, ``<out>/views/<id>.json`` (all 32 CORE4D views), ``<out>/objects/<name>.json``
 (GT object meshes) and ``<out>/videos/<id>.mp4`` (the person crop, 540x540 H.264). The output folder
 is git-ignored (dataset video, SMPL-X-derived joints).
@@ -51,6 +54,21 @@ B_VARIANTS = {
 }
 MAX_FACES = 3000
 VIDEO_SIZE = 540
+ETRI_DIR = Path("data/etri_activity3d")
+ETRI_VIDEO_DIR = Path("demo/etri_viewer/clips")
+ETRI_FRAME_W, ETRI_FRAME_H = 1920, 1080
+ETRI_VIDEO_W = 960
+# Activities from docs/ETRI_Hands23_vs_MediaPipe.md ("Finding hands" table).
+ETRI_CLIPS = {
+    "1": "Eating at a table, seated",
+    "10": "Standing at a bathroom sink",
+    "24": "Wiping the floor, kneeling",
+    "29": "Hanging laundry on a rack",
+}
+# ETRI object source -> schema key. ETRI has no "O4 with O2 fallback" variant: its O4 (mask track)
+# goes under "o4fb", and the ETRI contact methods (O4 mask, O2 box where no mask) also go there.
+ETRI_SOURCES = {"o3": "o3", "o4": "o4fb"}
+MIN_R4_FRAMES = 5
 EXCLUDED_REASON = "wrong person: the crop follows the other person (see the wrong-person flags)"
 
 # MediaPipe pose and hand drawing edges (the standard connection lists).
@@ -249,6 +267,49 @@ def check_mesh_pose(verts, centre_model, rot, centre, mask_frames, gt_boxes, K, 
             e = np.abs(project_box_norm(p, K) - gt_boxes[k]).max()
             errs.setdefault(name, []).append(e)
     return {n: float(np.median(v)) for n, v in errs.items()}
+
+
+def frame_norm(points_px, width, height):
+    """Full-frame pixels (..., 2) -> the frame's [0, 1] coordinates (ETRI has no crop)."""
+    return np.asarray(points_px, dtype=np.float64) / np.array([width, height], dtype=np.float64)
+
+
+def frame_norm_box(boxes_px, width, height):
+    """Boxes (T, 4) as x0, y0, x1, y1 in full-frame pixels -> frame-normalised (T, 4)."""
+    b = np.asarray(boxes_px, dtype=np.float64)
+    return b / np.array([width, height, width, height], dtype=np.float64)
+
+
+def etri_title(clip_id, action):
+    return "ETRI clip %s: %s" % (clip_id, action)
+
+
+def r4_world(r4_trans, track, wrist_side, valid, in_grasp, wrist_rot, wrist_pos):
+    """
+    World position of the R4 object (rigid in the grasping wrist's frame), per frame.
+
+    ``object_3d.py`` stores only the per-frame wrist-frame offset (``r4_trans``); the CORE4D export
+    (``scripts/core4d/object_3d.py``) instead carries the median offset of each track (in-grasp
+    frames, or every valid frame when fewer than ``MIN_R4_FRAMES``) back to world through the
+    wrist pose, ``offset @ R_wrist.T + p_wrist``. This does the same for ETRI. ``wrist_rot`` and
+    ``wrist_pos`` are ``{0: left, 1: right}`` (T, 3, 3) / (T, 3); NaN where undefined.
+    """
+    T = len(r4_trans)
+    out = np.full((T, 3), np.nan)
+    for k in sorted(set(int(x) for x in np.unique(track)) - {-1}):
+        ts = np.flatnonzero(track == k)
+        sides = wrist_side[ts][wrist_side[ts] >= 0].astype(int)
+        widx = int(np.bincount(sides).argmax()) if len(sides) else -1
+        if widx < 0:
+            continue
+        sel = in_grasp[ts] & valid[ts]
+        sel = sel if sel.sum() >= MIN_R4_FRAMES else valid[ts]
+        if not sel.any():
+            continue
+        off = np.nanmedian(r4_trans[ts][sel], axis=0)
+        for t in ts:
+            out[t] = off @ wrist_rot[widx][t].T + wrist_pos[widx][t]
+    return out
 
 
 # --------------------------------------------------------------------------------------------
@@ -503,8 +564,176 @@ def export_view(view, root, models, out, skip_video, mesh_cache, quiet=False):
     return data
 
 
-def encode_video(src, dst, size=VIDEO_SIZE):
-    """Re-encode a crop video to ``size`` x ``size`` H.264; skipped if the output exists."""
+def etri_body_arrays(cache_path, models):
+    """
+    Root-relative-ready camera-frame joints of the ETRI full-mode fit and its corrections.
+
+    Returns ``({name: (T, J, 3) metres}, fit_root (T, 3))``. ``full`` is the cached fit's forward
+    kinematics (55 joints); ``mediapipe`` its pose world landmarks in the 22 body slots; B1 to B3 are
+    ``body_corrections.apply_b*`` on the cached fit with ETRI's own defaults (floor normal
+    (0, -1, 0)). ``arms`` is not cached for ETRI, so it is absent.
+    """
+    import body_fit as bfit
+
+    clip = load_cache_clip(cache_path)
+    ctx = bfit.FitCtx(models, clip)
+    r0, t0 = clip.rotations, clip.transl
+    var = {
+        "full": (r0, t0),
+        "b1_one_euro": bfit.bc.apply_b1(ctx, r0, t0, "one_euro"),
+        "b2_head_clamp": bfit.bc.apply_b2(ctx, r0, t0)[:2],
+        "b3_foot_pin": bfit.bc.apply_b3(ctx, r0, t0)[:2],
+    }
+    out = {}
+    for key, rt in var.items():
+        joints = ctx.joints(*rt)[0]
+        out[key] = joints if key == "full" else bfit.to_joints(joints)
+    out["mediapipe"] = bfit.mp_joints(np.asarray(clip.pose_world, dtype=np.float64))
+    full = ctx.joints(r0, t0)[0]
+    return out, root_of(full)[:, 0]
+
+
+def etri_objects(o3d, fit_root):
+    """The ``three_d.objects`` block of an ETRI clip: schema keys from the ETRI variable names."""
+    objects = {}
+    for src, key in ETRI_SOURCES.items():
+        objects[key] = {}
+        for s, side in enumerate(SIDES):
+            pre = f"{side}_{src}_"
+            rel = lambda a: to_list(np.asarray(a, np.float64) - fit_root, mm=True)  # noqa: E731
+            valid = o3d[pre + "valid"].astype(bool)
+            r4 = r4_world(
+                o3d[pre + "r4_trans"].astype(np.float64),
+                o3d[pre + "track"],
+                o3d[pre + "wrist_side"],
+                valid,
+                o3d[pre + "in_grasp"].astype(bool),
+                {0: o3d["left_wrist_rot"], 1: o3d["right_wrist_rot"]},
+                {0: o3d["left_wrist_pos"], 1: o3d["right_wrist_pos"]},
+            )
+            objects[key][side] = {
+                "valid": valid.tolist(),
+                "in_grasp": o3d[pre + "in_grasp"].astype(bool).tolist(),
+                "R1": rel(o3d[pre + "r1_pred"]),
+                "R2": rel(o3d[pre + "centroid"]),
+                "R4": rel(r4),
+                "R3": {
+                    "center": rel(o3d[pre + "sbox_center"]),
+                    "axes": to_list(o3d[pre + "sbox_axes"], 4),
+                    "half": to_list(o3d[pre + "sbox_half"], mm=True),
+                },
+            }
+    return objects
+
+
+def etri_h23_classes(h23, fit, T):
+    """(T, 2) raw Hands23 contact string per anatomical hand (as the CORE4D contact export)."""
+    from kinetic_augment.augmentations import contact as ct
+
+    track = ct.build_track(
+        h23, fit["pose_image"], fit["pose_observed"].astype(float), h23["width"], h23["height"], T
+    )
+    out = np.full((T, 2), "no_detection", dtype="U24")
+    for t in range(T):
+        for s in (0, 1):
+            if track.found[t, s]:
+                out[t, s] = track.label[t][s] or "none_label"
+    return out
+
+
+def etri_metrics(data_dir, cid, T):
+    """Small per-clip numbers from the ETRI ``body/metrics.json`` (raw full-mode round trip)."""
+    path = Path(data_dir) / "experiments" / "body" / "metrics.json"
+    row = json.loads(path.read_text())["clips"].get(cid)
+    if row is None:
+        return {}
+    rt = row["variants"]["raw"]["round_trip"]
+    return {
+        "body": {
+            "source": "experiments/body/metrics.json clips[clip].variants.raw.round_trip",
+            "frames": T,
+            "round_trip_world_mm": {g: round(v["world_mm"], 1) for g, v in rt.items()},
+        }
+    }
+
+
+def export_etri_clip(cid, data_dir, models, video_dir=ETRI_VIDEO_DIR):
+    """One ETRI clip's view JSON: no ground truth, full-frame 2D, root-relative MediaPipe-world 3D."""
+    d = Path(data_dir)
+    exp = d / "experiments"
+    cache = d / "cache" / f"{cid}_full.npz"
+    lm = np.load(d / "landmarks" / f"{cid}_RGB_hands.npz")
+    tr = np.load(exp / "objects" / f"{cid}_tracks.npz")
+    o3d = np.load(exp / "objects3d" / f"{cid}_objects3d.npz")
+    flags = np.load(exp / "contact" / f"{cid}_flags.npz")
+    fit = np.load(cache)
+    h23 = json.loads((d / "hands23" / f"{cid}_RGB_hands23.json").read_text())
+    T = len(fit["rotations"])
+    W, H = ETRI_FRAME_W, ETRI_FRAME_H
+    assert int(lm["width"]) == W and int(lm["height"]) == H, cid
+    assert len(lm["present"]) == T == len(tr["person_box"]) == len(o3d["frames"]), cid
+    assert (np.asarray(fit["frames"]) == np.arange(T)).all(), cid  # clip row i == video frame i
+    action = ETRI_CLIPS[cid]
+
+    present = lm["present"].astype(bool)
+    hands_n = lm["image"][..., :2].astype(np.float64)  # already full-frame normalised
+    hands_n[~present] = np.nan
+    two_d = {
+        "mp_pose": to_list(lm["pose_image"][..., :2], 4),
+        "mp_hands": hands_or_null(hands_n, present),
+        "gt_joints": None,
+        "gt_other_person": None,
+        "gt_obj_box": None,
+        "person_box": rows_or_null(frame_norm_box(tr["person_box"], W, H)),
+        "boxes": {
+            s: {n: rows_or_null(frame_norm_box(tr[f"{s}_{k}"], W, H)) for n, k in BOX_NAMES.items()}
+            for s in SIDES
+        },
+        "h23_class": etri_h23_classes(h23, fit, T).astype(str).tolist(),
+    }
+
+    arrs, fit_root = etri_body_arrays(cache, models)
+    bodies = {"gt": None, "arms": None}
+    for key in ("full", "mediapipe", "b1_one_euro", "b2_head_clamp", "b3_foot_pin"):
+        bodies[key] = to_list(root_relative(arrs[key]), mm=True)
+
+    contact = {
+        "gt": None,
+        "gt_dist_mm": None,
+        "methods": {"o4fb": {m: flags[f"hyst_{m}"].astype(bool).tolist() for m in CONTACT_METHODS}},
+    }
+    return {
+        "id": f"etri_{cid}",
+        "dataset": "etri",
+        "title": etri_title(cid, action),
+        "action": action,
+        "object": "no object model",
+        "fps": float(fit["fps"]),
+        "T": int(T),
+        "excluded": False,
+        "excluded_reason": None,
+        "video": f"videos/etri_{cid}.mp4",
+        "video_size": [ETRI_VIDEO_W, ETRI_VIDEO_W * H // W],
+        "flagged": [False] * T,
+        "skeleton": {
+            "parents": [int(x) for x in models.skeleton.parents[:55]],
+            "hand_joints": HAND_JOINTS,
+        },
+        "mp_pose_edges": MP_POSE_EDGES,
+        "mp_hand_edges": MP_HAND_EDGES,
+        "two_d": two_d,
+        "three_d": {
+            "bodies": bodies,
+            "gt_object": None,
+            "objects": etri_objects(o3d, fit_root),
+        },
+        "contact": contact,
+        "metrics": etri_metrics(d, cid, T),
+    }
+
+
+def encode_video(src, dst, size=VIDEO_SIZE, vf=None):
+    """Re-encode a video to H.264 (``size`` x ``size``, or the ``vf`` filter); skipped if it exists."""
     dst = Path(dst)
     if dst.exists():
         return False
@@ -512,7 +741,7 @@ def encode_video(src, dst, size=VIDEO_SIZE):
     tmp = dst.with_suffix(".part.mp4")
     cmd = [
         "nice", "-n", "10", "ffmpeg", "-y", "-loglevel", "error", "-threads", "2", "-i", str(src),
-        "-vf", f"scale={size}:{size}", "-c:v", "libx264", "-crf", "28", "-preset", "veryfast",
+        "-vf", vf or f"scale={size}:{size}", "-c:v", "libx264", "-crf", "28", "-preset", "veryfast",
         "-an", "-movflags", "+faststart", "-threads", "2", str(tmp),
     ]  # fmt: skip
     subprocess.run(cmd, check=True)
@@ -531,6 +760,29 @@ def build_index(out, order):
     return rows
 
 
+def main_etri(args, out, order):
+    from kinetic_augment.body_model.face_pipeline import load_face_models
+
+    models = load_face_models(args.model_dir)
+    for cid in args.etri_clips:
+        vid = f"etri_{cid}"
+        f = out / "views" / f"{vid}.json"
+        t0 = time.time()
+        if f.exists() and not args.force:
+            log(f"{vid}: exists, skipped")
+        else:
+            data = export_etri_clip(cid, args.etri_dir, models)
+            size = dump_json(f, data)
+            log(f"{vid}: T={data['T']} json {size / 1e6:.2f} MB in {time.time() - t0:.1f} s")
+        if not args.skip_video:
+            vf = f"scale={ETRI_VIDEO_W}:-2"
+            if encode_video(
+                ETRI_VIDEO_DIR / f"{cid}_RGB.mp4", out / "videos" / f"{vid}.mp4", vf=vf
+            ):
+                log(f"{vid}: video encoded")
+    build_index(out, order)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", default="data/core4d")
@@ -539,11 +791,16 @@ def main():
     ap.add_argument("--skip-video", action="store_true")
     ap.add_argument("--force", action="store_true", help="re-export views that already exist")
     ap.add_argument("--model-dir", default="models")
+    ap.add_argument("--etri", action="store_true", help="export the ETRI clips instead of CORE4D")
+    ap.add_argument("--etri-dir", default=str(ETRI_DIR))
+    ap.add_argument("--etri-clips", nargs="*", default=list(ETRI_CLIPS), metavar="N")
     args = ap.parse_args()
     root, out = Path(args.root), Path(args.out)
     exp = root / "experiments"
     views = json.loads((exp / "gt" / "views.json").read_text())
-    order = [v["id"] for v in views]
+    order = [v["id"] for v in views] + ["etri_%s" % c for c in ETRI_CLIPS]
+    if args.etri:
+        return main_etri(args, out, order)
     sel = [v for v in views if not args.views or v["id"] in args.views]
     if args.views and len(sel) != len(set(args.views)):
         raise SystemExit("unknown view id in --views")
