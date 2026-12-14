@@ -94,5 +94,6 @@ Run with `pytest tests/` from the repo root.
 | `test_core4d_download.py` | Tests the CORE4D downloader's zip central-directory parsing, split-part reads, entry saving and sequence plan on a small local zip (no network) |
 | `test_core4d_contact.py` | Tests the CORE4D contact-scoring helpers (`core4d_contact`) on synthetic signals: runs, window IoU and matching, confusion and kappa against the reference, verdict rule |
 | `test_export_adl_viewer.py` | Tests the ADL viewer exporter's helpers on synthetic arrays: crop-coordinate mapping, root-relative conversion, mm rounding and NaN to null, index entries, mesh JSON and decimation, mesh pose convention check |
+| `test_build_adl_compare.py` | Tests the comparison-page builder on small synthetic metrics: sourced numbers and rounding, derived values, per-set object tables, the B3 target key, optional ETRI files, missing file and missing key errors |
 | `js/` | Node tests for the Lab page's scripts and their fixture writer (see `js/index.md`) |
 | `index.md` | This index |
