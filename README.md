@@ -68,8 +68,6 @@ augmentations:
 - Anything tied to the frame (aspect ratio, resolution, how much of the body is in view) is part
   of the input and can vary between datasets.
 
-Candidate augmentations aimed at this input format are listed in [TODO.md](./TODO.md).
-
 ## Augmentation ranges
 
 The week-4 profiles set every range about 25% beyond the widest range the literature supports, so the augmentation is deliberately more varied than what has been proven. The proven range is recorded next to each used one below, and in the YAML comments. See [Augmentation ranges](./docs/Augmentation_Ranges.md) for the 25% rule, the sources and per-row notes.
@@ -113,6 +111,7 @@ The complete documentation provides the theory, architecture, and practical guid
 *   **[08 - Differentiable Losses and the Violation Report](./docs/08_Differentiable_Losses_and_Violation_Report.md)** (planned): The constraints as losses and as a per-frame, per-joint report.
 *   **[09 - Plausibility Metrics and Validation](./docs/09_Plausibility_Metrics_and_Validation.md)** (planned): Floor and object metrics, and validation on recorded grasps.
 *   **[Glossary](./docs/GLOSSARY.md)**: Definitions of key terms.
+*   **[Augmentation glossary](./docs/augmentation-evidence/reports/Ambitious%20SLR%20and%20ADL%20augmentation%20glossary.md)** (week 6): 351 candidate augmentations for sign language and daily-living (ADL) recognition in 20 families, each with its evidence, label-safety gate, SMPL-X mapping and ambition level, plus what to try first and what is known to hurt. Research notes are in [its notes folder](./docs/augmentation-evidence/research_notes/Ambitious%20SLR%20and%20ADL%20augmentation%20glossary/index.md).
 
 ### Case study: sign language
 

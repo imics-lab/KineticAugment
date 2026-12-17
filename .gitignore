@@ -212,6 +212,8 @@ __marimo__/
 .claude_index/
 .claude_cache/
 .claudeignore
+.claude/
+.cloudroom/
 
 .fuse_hidden*
 
@@ -233,6 +235,10 @@ models/vposer/*.pt
 
 # Raw dataset videos (kept local; not redistributed)
 /data/metsis_new_unseen_sign_videos/
+
+# Landmark cache for the generate-check-fix loop (derived; regenerate with scripts/build_generation_cache.py)
+/data/generation_cache/*
+!/data/generation_cache/index.md
 
 # WLASL annotations (download from github.com/dxli94/WLASL; not redistributed)
 /data/wlasl/WLASL_v0.3.json

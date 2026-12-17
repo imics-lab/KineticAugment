@@ -1,0 +1,11 @@
+# WLASL signers whose dominant hand is the left (or whose videos are mirrored: the landmarks
+# cannot tell the two apart). The chunk generator loads their clips mirrored back to right-handed
+# so every training clip has the same dominant hand. Found 2026-12-06 by wrist height on the
+# generation cache (data/generation_cache/*_hands.npz): in one-handed signs the left wrist rises
+# 0.3-0.6 m while the right stays down, and every other signer makes the same glosses with the
+# right hand. Two-handed clips of these signers are flipped too, for a consistent dominant hand.
+#   116: cool 69281, fish 69325 (train), mother 69402 (val); family 69316 (val, two-handed)
+#   31:  bowling 07390-07392 (held out); book 07069, chair 09850, go 24946 (two-handed)
+# Not listed: "thin" clips with the left hand higher (57935, 57939, 57933, 57947) are the
+# two-handed form, seen across four signers who sign one-handed signs with the right hand.
+left_handed_signers: ['31', '116']
