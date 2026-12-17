@@ -1,5 +1,5 @@
 # Superpowers index
 
 - `specs/` — Approved design documents written before implementation.
-- `plans/` — Step-by-step implementation plans built from those designs.
+- `plans/` — Implementation plans written from approved specs.
 - `index.md` — This index.

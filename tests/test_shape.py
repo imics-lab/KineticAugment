@@ -195,3 +195,114 @@ class TestArmProportions:
         rest[19], rest[21] = [0.3, -0.3, 0.0], [0.3, -0.3, 0.4]   # right elbow, wrist
 
         np.testing.assert_allclose(arm_proportions(rest), [0.3, 0.2, 0.25, 0.3, 0.4])
+
+
+# A body whose torso and legs differ from what its arms alone would pick (|betas| = 2.4).
+PERSON_BETAS = np.zeros(300)
+PERSON_BETAS[:5] = [1.5, -1.0, 0.8, 1.2, -0.7]
+TORSO_AND_LEGS = {  # name: (SMPL-X joint weights)
+    "torso": {16: 0.5, 17: 0.5, 1: -0.5, 2: -0.5},
+    "left thigh": {4: 1.0, 1: -1.0},
+    "left shin": {7: 1.0, 4: -1.0},
+    "right thigh": {5: 1.0, 2: -1.0},
+    "right shin": {8: 1.0, 5: -1.0},
+}
+LEG_CORRESPONDENCE = [(1, 23), (2, 24), (4, 25), (5, 26), (7, 27), (8, 28)]
+
+
+def body_lengths(rest_joints):
+    return {
+        name: np.linalg.norm(sum(w * rest_joints[j] for j, w in weights.items()))
+        for name, weights in TORSO_AND_LEGS.items()
+    }
+
+
+def full_clip_from(body, frames, seed):
+    """
+    Arms, hips and legs of one body in random arm and leg poses. The spine stays straight: bending
+    it shortens the hip-to-shoulder chord, which the fit compares with the rest torso.
+    """
+    from kinetic_augment.body_model.converter import ARM_CORRESPONDENCE
+    from kinetic_augment.body_model.kinematics import forward_kinematics
+    from kinetic_augment.body_model.swing_ik import SMPLX_ARM_BONES
+
+    rng = np.random.default_rng(seed)
+    landmarks = np.full((frames, 33, 3), np.nan)
+    for t in range(frames):
+        rotations = np.zeros((55, 3))
+        rotations[0] = rng.normal(0, 0.3, 3)
+        for joint in [j for j, _, _, _ in SMPLX_ARM_BONES] + [1, 2, 4, 5]:
+            rotations[joint] = rng.normal(0, 0.3, 3)
+        posed = forward_kinematics(rotations, body) + rng.normal(0, 0.5, 3)
+        for smplx_idx, mp_idx in ARM_CORRESPONDENCE + LEG_CORRESPONDENCE:
+            landmarks[t, mp_idx] = posed[smplx_idx]
+    return landmarks, np.isfinite(landmarks).all(axis=-1)
+
+
+class TestFullModeShape:
+    def test_recovers_a_non_template_torso_and_legs(self, skeleton):
+        from kinetic_augment.body_model.shape import fit_shape
+
+        person = skeleton.shaped(PERSON_BETAS)
+        landmarks, validity = full_clip_from(person, 8, seed=30)
+        truth = body_lengths(person.rest_joints)
+
+        arms_only = body_lengths(
+            skeleton.shaped(fit_shape(landmarks, validity, skeleton)).rest_joints
+        )
+        full = body_lengths(
+            skeleton.shaped(fit_shape(landmarks, validity, skeleton, body="full")).rest_joints
+        )
+
+        assert abs(arms_only["torso"] - truth["torso"]) > 0.005  # arms alone do not see it
+        for name in TORSO_AND_LEGS:
+            assert full[name] == pytest.approx(truth[name], abs=1e-4), name
+
+    def test_full_mode_fit_then_round_trips_the_whole_body(self, skeleton):
+        from kinetic_augment.body_model.converter import fit_body, reconstruct_body
+        from kinetic_augment.body_model.shape import fit_shape
+
+        landmarks, validity = full_clip_from(skeleton.shaped(PERSON_BETAS), 8, seed=31)
+        body = skeleton.shaped(fit_shape(landmarks, validity, skeleton, body="full"))
+        rows = [11, 12, 13, 14, 15, 16, 25, 26, 27, 28]
+        for frame, ok in zip(landmarks, validity):
+            out = reconstruct_body(fit_body(frame, ok, body, body="full"), skeleton)
+            assert np.linalg.norm(out[rows] - frame[rows], axis=1).max() < 1e-3
+
+    def test_arms_mode_ignores_torso_and_legs(self, skeleton):
+        from kinetic_augment.body_model.shape import fit_shape
+
+        landmarks, validity = full_clip_from(skeleton.shaped(PERSON_BETAS), 8, seed=32)
+        arms_rows = validity.copy()
+        arms_rows[:, 23:] = False
+
+        expected = fit_shape(landmarks, arms_rows, skeleton)
+        np.testing.assert_array_equal(fit_shape(landmarks, validity, skeleton), expected)
+        np.testing.assert_array_equal(
+            fit_shape(landmarks, validity, skeleton, body="arms"), expected
+        )
+
+    def test_hip_width_is_not_a_target(self, skeleton):
+        # MediaPipe's hip landmarks are not joint centres: spreading them about their midpoint
+        # changes nothing while the legs are unobserved.
+        from kinetic_augment.body_model.shape import fit_shape
+
+        landmarks, validity = full_clip_from(skeleton.shaped(PERSON_BETAS), 8, seed=33)
+        validity[:, 25:] = False
+        wide = landmarks.copy()
+        half = 0.5 * (wide[:, 24] - wide[:, 23])
+        wide[:, 23] -= 0.8 * half
+        wide[:, 24] += 0.8 * half
+
+        np.testing.assert_allclose(
+            fit_shape(wide, validity, skeleton, body="full"),
+            fit_shape(landmarks, validity, skeleton, body="full"),
+            atol=1e-9,
+        )
+
+    def test_unknown_body_mode_raises(self, skeleton):
+        from kinetic_augment.body_model.shape import fit_shape
+
+        landmarks, validity = full_clip_from(skeleton, 2, seed=34)
+        with pytest.raises(ValueError):
+            fit_shape(landmarks, validity, skeleton, body="legs")

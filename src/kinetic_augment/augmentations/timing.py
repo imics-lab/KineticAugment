@@ -386,6 +386,11 @@ class HandDropout(ClipAugmentation):
         return {"start_rate": rate, "runs": runs}
 
     def apply(self, target: Any, draw: Dict[str, Any], ctx: Any) -> Any:
+        """Mask hand frames: clears the hand rows and ``hand_valid``.
+
+        In full mode this deliberately leaves pose rows 17-22 and their ``pose_observed`` flags,
+        because MediaPipe's pose model reports those rows independently of the hand detector.
+        """
         runs = draw.get("runs") or []
         if not runs:
             return target

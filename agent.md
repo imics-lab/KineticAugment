@@ -32,3 +32,5 @@ page), and run `kinetic-lab` (`python -m kinetic_augment.lab.cli`). See `docs/au
 
 Every folder has an `index.md` (keep it current). Scripts run from the repo root. Black, 100-character
 lines. Package code in `src/kinetic_augment`, tests in `tests`, profiles in `configs`.
+
+The generate-check-fix loop for pose generation lives in `src/kinetic_augment/generation/` (see its `index.md`); run the stand-in on held-out clips with `python scripts/run_standin_loop.py`.

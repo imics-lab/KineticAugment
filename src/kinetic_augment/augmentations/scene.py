@@ -145,6 +145,10 @@ class Uncentre(ClipAugmentation):
     `apply` builds the clip's current outputs, projects the fitted hands' 21 points and pose
     wrists 15 and 16, picks the shift from `tier1.uncentre_shift` and converts it to a world
     translation with the clip's camera. The image shift is written to `draw["image_shift"]`.
+
+    The image shift is the one at the camera's reference (median) scale. With a per-frame
+    `frame_scale`, frame t moves by `image_shift * frame_scale[t]`, and the shift is bounded so
+    hands stay in frame and within `limit` on every frame.
     """
 
     key = "uncentre"
@@ -167,7 +171,7 @@ class Uncentre(ClipAugmentation):
         uv = np.concatenate(
             [hands.reshape(len(hands), 42, 2), outputs.pose_image[:, list(WRIST_MP), :]], axis=1
         )
-        shift = tier1.uncentre_shift(uv, draw["u"], limit)
+        shift = tier1.uncentre_shift(uv, draw["u"], limit, target.camera.frame_scale)
         draw["image_shift"] = [float(shift[0]), float(shift[1])]
         offset = target.camera.world_shift(shift)
         if not offset.any():
@@ -197,6 +201,12 @@ def fit_clip_camera(
     `hands.pose_image` (arms with visibility below 0.5 dropped) and `hands.image`, normalised
     to [0, 1]; `pixel_size=(hands.width, hands.height)` gives one scale for both axes.
 
+    Full mode (`clip.body_mode == "full"`): the world rows are every pose row the outputs mark
+    `pose_observed` (not only the arms) plus the valid hands, image pose rows with visibility
+    below 0.5 are dropped, and the camera gets a smoothed per-frame scale (`per_frame=True`),
+    because a person walking towards or away from the camera changes size. Arms mode keeps one
+    scale for the clip.
+
     `ClipData` does not carry its source frame indices, so `frames` (the `result.frames` that
     built the clip) picks the matching image rows. It defaults to every row of `hands`, which
     must then have `clip.frames` of them, else ValueError.
@@ -209,12 +219,18 @@ def fit_clip_camera(
         )
     outputs = build_outputs(clip.replace(camera=None, scene=SceneTransform()), skeleton)
     n = clip.frames
-    arm_world = outputs.pose_world[:, list(ARM_MP)]
+    full = clip.body_mode == "full"
+    rows = list(range(33)) if full else list(ARM_MP)
+    arm_world = outputs.pose_world[:, rows]
+    if full:
+        arm_world = np.where(outputs.pose_observed[..., None], arm_world, np.nan)
     hand_world = np.where(outputs.hand_valid[:, :, None, None], outputs.hands_world, np.nan)
     world = np.concatenate([arm_world, hand_world.reshape(n, 42, 3)], axis=1)
-    arm_image = np.asarray(hands.pose_image)[frames][:, list(ARM_MP), :2].astype(np.float64)
-    visibility = np.asarray(hands.pose_visibility)[frames][:, list(ARM_MP)]
+    arm_image = np.asarray(hands.pose_image)[frames][:, rows, :2].astype(np.float64)
+    visibility = np.asarray(hands.pose_visibility)[frames][:, rows]
     arm_image[visibility < VISIBILITY] = np.nan
     hand_image = np.asarray(hands.image)[frames][..., :2].astype(np.float64).reshape(n, 42, 2)
     image = np.concatenate([arm_image, hand_image], axis=1)
-    return tier1.fit_weak_camera(world, image, pixel_size=(hands.width, hands.height))
+    return tier1.fit_weak_camera(
+        world, image, pixel_size=(hands.width, hands.height), per_frame=full
+    )

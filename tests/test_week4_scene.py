@@ -235,3 +235,26 @@ def test_uncentre_keeps_hands_in_frame():
         assert loss == 0.0 or loss is None
         moved += int(out.scene.shift.any())
     assert moved > 0
+
+
+@requires_smplx
+def test_uncentre_keeps_hands_in_frame_with_a_per_frame_scale():
+    from tests.clip_fixtures import get_skeleton, synthetic_clip
+
+    skeleton = get_skeleton()
+    clip = synthetic_clip(frames=6)
+    frame_scale = np.linspace(0.6, 1.8, 6)
+    clip = clip.replace(camera=tier1.WeakCamera((0.6, 0.6), clip.camera.offset, 0.0, frame_scale))
+
+    def points(c):
+        o = build_outputs(c, skeleton)
+        hand = np.where(o.hand_valid[:, :, None, None], o.hands_image, np.nan)
+        return np.concatenate([hand.reshape(len(hand), 42, 2), o.pose_image[:, [15, 16]]], axis=1)
+
+    before = points(clip)
+    for seed in range(10):
+        u = tuple(float(v) for v in np.random.default_rng(seed).random(2))
+        draw = Uncentre().sample(np.random.default_rng(0), clip, make_ctx(make_draw(u=u)))
+        out = Uncentre().apply(clip, draw, make_ctx(None, pivot=np.zeros(3)))
+        loss = tier1.frame_loss(before, points(out))
+        assert loss == 0.0 or loss is None

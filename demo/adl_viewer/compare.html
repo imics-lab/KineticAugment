@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ADL methods compared against ground truth</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<script src="compare_core.js"></script>
+</head>
+<body class="compare">
+<header class="cmp-head">
+  <div>
+    <h1>ADL extraction methods, measured against ground truth</h1>
+    <p class="sub">Every tool and method we tried, scored on CORE4D (31 camera views with true bodies, objects and contact) and compared with the earlier ETRI experiments (no ground truth).</p>
+  </div>
+  <nav class="cmp-nav" aria-label="Sections">
+    <a class="btn" href="index.html">&larr; Clip viewer</a>
+    <a href="#tools">1 Tools</a><a href="#body">2 Body</a><a href="#objects">3 Object</a>
+    <a href="#r3d">4 3D</a><a href="#contact">5 Contact</a><a href="#verdicts">6 ETRI vs CORE4D</a>
+  </nav>
+</header>
+<main class="cmp">
+  <div id="status" class="message" hidden></div>
+
+  <section class="glossary" aria-label="Words used on this page">
+    <div><b>Ground truth (GT)</b> the true answer recorded by the dataset (true body, object pose, object mask, hand-to-object distance).</div>
+    <div><b>Error in mm</b> average distance between an estimated joint and the true one. <b>Root-relative:</b> both bodies are moved so the hips coincide first. <b>PA</b> (Procrustes-aligned): also best rotation, scale and shift removed, so only the pose shape is left. <b>Rotation-only:</b> only the best whole-body rotation removed.</div>
+    <div><b>IoU</b> (intersection over union) how much a predicted object mask overlaps the true one: 1 is perfect, 0 is no overlap. <b>Recall</b> how often a visible object is found at all.</div>
+    <div><b>F1</b> balance of false alarms and misses for contact. <b>Cohen's kappa</b> agreement beyond chance: 0 is guessing, 1 is perfect.</div>
+    <div><b>Colours</b> (from the pass rule in the metrics files; tool boxes and cards use the file's verdict) <span class="sw pass"></span> passes the bar <span class="sw fail"></span> fails <span class="sw review"></span> undecided <span class="sw neutral"></span> no pass rule. Dashed lines are the pass bars. Hover a bar to see its value and the file and key it came from.</div>
+  </section>
+
+  <section id="tools">
+    <h2>1 &middot; Pipeline and tools</h2>
+    <p class="takeaway" id="tk-tools"></p>
+    <div id="pipeline" class="chart"></div>
+    <div id="tool-cards" class="cards"></div>
+  </section>
+
+  <section id="body">
+    <h2>2 &middot; Body: where are the joints?</h2>
+    <p class="takeaway" id="tk-body"></p>
+    <div class="chart-title">Error of the shoulders, elbows, wrists and hips (mm, lower is better)</div>
+    <div id="ch-body-groups" class="chart"></div>
+    <p class="takeaway" id="tk-corr"></p>
+    <div class="chart-title">Body corrections: change in accuracy (mm, pooled over 22 joints)</div>
+    <div id="ch-corr" class="chart"></div>
+    <div id="corr-table" class="tablewrap"></div>
+    <p class="takeaway" id="tk-arm"></p>
+    <div class="chart-title">The 10 mm arm bar: full fit minus arms-only fit, median arm error (mm)</div>
+    <div id="ch-arm" class="chart"></div>
+    <div id="body-facts" class="facts"></div>
+  </section>
+
+  <section id="objects">
+    <h2>3 &middot; Finding the object in the image (O1 to O4)</h2>
+    <p class="takeaway" id="tk-obj"></p>
+    <div class="legendline" id="obj-legend"></div>
+    <div class="chart-title">Median IoU with the true object mask (higher is better)</div>
+    <div id="ch-iou" class="chart"></div>
+    <div class="chart-title">Recall: share of visible objects found</div>
+    <div id="ch-recall" class="chart"></div>
+    <div id="obj-table" class="tablewrap"></div>
+  </section>
+
+  <section id="r3d">
+    <h2>4 &middot; The object in 3D (R1 to R4)</h2>
+    <p class="takeaway" id="tk-r3d"></p>
+    <div class="chart-title">Distance between the estimated and true object centre (mm, lower is better; both relative to the hips)</div>
+    <div id="ch-centre" class="chart"></div>
+    <p class="takeaway" id="tk-lat"></p>
+    <div class="chart-title">R3 error split: sideways in the image versus depth (mm; negative depth = nearer the camera than the truth)</div>
+    <div id="ch-lat" class="chart"></div>
+    <div class="chart-title">R3 box size error (median relative error, lower is better)</div>
+    <div id="ch-size" class="chart"></div>
+    <p class="takeaway" id="tk-drift"></p>
+    <div class="row2">
+      <div><div class="chart-title">R4: how far the object slides in the hand (mm)</div><div id="ch-drift-t" class="chart"></div></div>
+      <div><div class="chart-title">R4: how far it turns in the hand (degrees)</div><div id="ch-drift-r" class="chart"></div></div>
+    </div>
+    <p class="takeaway" id="tk-depth"></p>
+    <div class="chart-title">Depth Anything V2: how much better than a constant depth (gain, higher is better)</div>
+    <div id="ch-depth" class="chart"></div>
+  </section>
+
+  <section id="contact">
+    <h2>5 &middot; Is the hand touching the object? (C1 to C4)</h2>
+    <p class="takeaway" id="tk-contact"></p>
+    <div class="chart-title">F1 against true contact (within 2 cm of the object), per frame</div>
+    <div id="ch-f1" class="chart"></div>
+    <div class="chart-title">Cohen's kappa (agreement beyond chance)</div>
+    <div id="ch-kappa" class="chart"></div>
+    <div id="contact-table" class="tablewrap"></div>
+    <p class="takeaway" id="tk-h23"></p>
+    <div class="chart-title">What Hands23 says versus true contact (9332 hand-frames)</div>
+    <div id="ch-h23" class="chart"></div>
+  </section>
+
+  <section id="verdicts">
+    <h2>6 &middot; Do the ETRI verdicts survive ground truth?</h2>
+    <p class="takeaway" id="tk-verdicts"></p>
+    <div class="legendline" id="verdict-legend"></div>
+    <div id="verdict-table" class="tablewrap"></div>
+  </section>
+
+  <footer class="cmp-foot" id="foot"></footer>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+<script src="compare.js"></script>
+</body>
+</html>

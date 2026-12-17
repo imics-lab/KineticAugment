@@ -5,10 +5,23 @@ Run with `pytest tests/` from the repo root.
 | File | Description |
 |---|---|
 | `__init__.py` | Marks the automated test directory as a Python package |
+| `arms_golden.py` | Computes the arms-mode golden arrays; `python -m tests.arms_golden --write` regenerates the fixture |
+| `test_arms_mode_golden.py` | Guards the arms-only path against the golden fixture (numpy-only part runs without models) |
+| `fixtures/` | Generated golden data files (see `fixtures/index.md`) |
+| `test_etri_labels_js.py` | Checks the labels file written by the ETRI viewer's `labels.js` loads with `load_labels` (skips without node) |
 | `test_alignment.py` | Tests least-squares similarity alignment between coordinate spaces |
 | `test_assembly.py` | Tests assembling one SMPL-X pose from the body, hand and head fits: palm alignment, layout, mesh joints |
 | `test_body_model.py` | Joint mapping, `SMPLXWrapper` (skipped without torch/models; joint counts, deprecated `num_joints`), `SMPLXParamsContainer` |
 | `test_legacy_converters.py` | Legacy image-space converters (`kinetic_augment.legacy`); pure numpy; deprecation warnings point to the converter |
+| `test_build_generation_cache.py` | Tests the generation-cache builder's `missing_videos` (skips clips already cached, sorted) |
+| `test_etri.py` | Tests the ETRI loader, per-group read-back errors, observed-frame counts, cache round trip and report (synthetic; one test runs clip 1 in full mode with models) |
+| `test_export_etri_viewer.py` | Tests the ETRI viewer export: missing detections become null, coverage, index and video copies |
+| `test_run_hands23.py` | Tests the Hands23 runner's output helpers: crop-to-frame boxes, held and second objects, per-clip counts |
+| `test_run_standin_loop.py` | Tests the stand-in loop script: deterministic clip choice and a one-clip teacher-mode smoke run (needs SMPL-X) |
+| `test_contact.py` | Hands23 contact track, side matching, window rule, take/mirror, labelled comparison and labels file (pure numpy) |
+| `test_objects.py` | Tests for the object track helpers (IoU, mask to box, gap fill, split rules and smoothing, prompt frames, person filter, negative points, leak fraction, jitter, area CV, mask packing, Cohen's kappa, window flags, majority vote, coverage, track filter, P/R/F1) |
+| `test_object3d.py` | Tests for the 3D object maths (back-projection round trip, robust affine fit, PCA box and cylinder, axis alignment, smoothing, wrist frame, rigidity, jitter, hull IoU, cloud subsampling) |
+| `test_body_fix.py` | Tests for the body_fix helpers (quaternion continuity, filters, swing-twist clamp, floor RANSAC, stance detection, foot pinning, metrics) |
 | `test_converter.py` | Tests the V1 converter contract and its round trip through SMPL-X |
 | `test_extract_world_landmarks.py` | Tests that a clip's extracted landmarks do not depend on the clip processed before it |
 | `face_assets.py` | Skip marks and paths for the licensed FLAME assets and the MediaPipe face assets |
@@ -37,11 +50,24 @@ Run with `pytest tests/` from the repo root.
 | `test_week4_fingers.py` | Tests handshape features, feature-change margins, flexion axes and mirroring, coupled finger noise (identity, DIP follows PIP, limits, coupling) and handshape jitter (preserved features, fallback, missing hand) |
 | `test_week4_scene.py` | Tests the face mirror table, blendshape mirror, scene composition (view, scale, mirror, shift), identity, hand swap, view distances, camera fit and uncentre keeping hands in frame |
 | `test_week4_timing.py` | Tests time warp rate maths and modes, short clips, frame-drop gap limit and fills, and hand-dropout runs (detected frames only, truncation, identity) |
+| `test_weak_camera.py` | Tests the weak camera's per-frame scale: projection, fit and smoothing, take, re-timing and the Uncentre bound |
 | `test_tier1.py` | Tests the Tier 1 augmentations: sampling ranges, transforms, re-timing, the camera fit and the hands-in-frame limit |
 | `test_head_converter.py` | Tests head occlusion and robust head rotation |
 | `test_head_placement.py` | Tests the 11-point neck fit: synthetic recovery of the head joint under 1 mm with the head rotation reproduced exactly |
+| `test_full_readback.py` | Full-mode `ClipData` fields, 33-row readback with observed/coarse masks, mirror of masks and contact, re-timing, per-frame camera fit |
+| `test_full_body.py` | Tests the opt-in full-body fit: pelvis root with tilt refinement, spine split, leg swing IK, hip fallback |
 | `test_face_regions.py` | Tests vertex normals, full labelling of the head surface, and anchor points landing in their ASL-LEX regions |
 | `test_hand_face_geometry.py` | Tests exact closest-point-on-triangle, signed distance (forehead), and unposed-hand NaN and contact rules |
+| `test_generation_angles.py` | Tests swing/twist decomposition, round trip near pi and bone axes |
+| `test_generation_frames.py` | Tests Frame masks, HandClip round trip and the signer-disjoint split |
+| `test_generation_calibration.py` | Tests limit calibration on synthetic fits (band and margin, own-data false positives, short clips, sparse joints) |
+| `test_generation_checks.py` | Tests limits YAML round trip and the per-frame checks (angle, bend, speed, accel, missing hand, residual) |
+| `test_generation_diffusion.py` | Tests the next-frame diffusion model (windows and masks, normaliser, schedule, loss decreasing, seeded generator proposals, save/load) on synthetic data |
+| `test_generation_fitting.py` | Tests the per-frame SMPL-X fitter (clip fit, batching, missing shoulder, rotation round trip) and SMPL-X bone axes |
+| `test_generation_fixers.py` | Tests Fixer A (angle clamp, error reduction, clean-frame passthrough, speed cap) and the Phase 2 stubs |
+| `test_generation_standin.py` | Tests the stand-in generator (damage rate, clean passthrough, angle detection, bone stretch, seed reproducibility) |
+| `test_generation_loop.py` | Tests the generate-check-fix loop (teacher-mode false positives, unchecked passthrough, short clip skip, free-mode follow-on counting) |
+| `test_generation_metrics.py` | Tests `summarize` counts and `motion_jitter` (no models) |
 | `test_image_proximity.py` | Tests image-space hand-to-head overlap, distance, region choice (front-most, back-facing ignored), hand point order and the head projection's scale and rotation |
 | `test_hand_depth.py` | Tests focal length, back-projection, hand scale, wrist targets on a synthetic perspective scene, and the depth-corrected pipeline on 20 pilot frames |
 | `test_face_pipeline.py` | Tests hand-near-face and the clip pipeline on 20 frames of a real pilot clip (valid head fits, residual, feature-file shapes) |
@@ -64,5 +90,10 @@ Run with `pytest tests/` from the repo root.
 | `test_lab_js.py` | Runs the Lab page's Node tests (`tests/js/*.test.js`) on freshly written fixtures; skips without `node` |
 | `test_lab_docs.py` | Tests that every Lab file is in its folder index, AGENTS.md lists the indexes, the setup page is a plain classic page, and the Lab doc is linked |
 | `test_lab_yaml_edit.py` | Builds the Save button's YAML in Node for every lab entry (all knobs moved) and checks each loads with `validate_profile_text`, carries the edits, writes only moved knobs (no demo overrides or `mode_weights`, Ruling R18), keeps every line and comment; skips without `node` |
+| `test_core4d.py` | Tests the CORE4D helpers on synthetic data: projection, Procrustes, contact distance, hand vertex rule, crop track and mapping, OBJ loader, crop boxes, wrong-person flags, landmark mapping, body-fit metric helpers, Task 4 depth and object-pose helpers (`core4d_depth`) |
+| `test_core4d_download.py` | Tests the CORE4D downloader's zip central-directory parsing, split-part reads, entry saving and sequence plan on a small local zip (no network) |
+| `test_core4d_contact.py` | Tests the CORE4D contact-scoring helpers (`core4d_contact`) on synthetic signals: runs, window IoU and matching, confusion and kappa against the reference, verdict rule |
+| `test_export_adl_viewer.py` | Tests the ADL viewer exporter's helpers on synthetic arrays: crop-coordinate mapping, root-relative conversion, mm rounding and NaN to null, index entries, mesh JSON and decimation, mesh pose convention check, full-frame normalisation, ETRI titles, R4 through the wrist |
+| `test_build_adl_compare.py` | Tests the comparison-page builder on small synthetic metrics: sourced numbers and rounding, derived values, per-set object tables, the B3 target key, optional ETRI files, missing file and missing key errors |
 | `js/` | Node tests for the Lab page's scripts and their fixture writer (see `js/index.md`) |
 | `index.md` | This index |

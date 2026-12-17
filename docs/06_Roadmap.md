@@ -42,7 +42,20 @@ Other code is about to depend on the constraint system, so it has to be tested a
 - [ ] Find defaults, names, example paths, and documentation in the core package that assume sign language, and move task-specific values into task profiles. A known example: the higher velocity limit for hands used for signing
 - [ ] Add at least one worked example that is not sign language (the `har_running_profile.yaml` profile is a starting point)
 
-#### 6.5 Packaging
+#### 6.5 Landmark extraction on distant footage
+Activities-of-daily-living video films the person from 1.5 to 3.5 m away, so MediaPipe's full-frame hand
+detector misses most hands. On the ETRI-Activity3D sample (four 1080p clips, `data/etri_activity3d/index.md`)
+pose was found on 100% of frames, but hands on 0 to 91% (two clips 0%) and faces on 0% (faces carry a
+privacy mosaic, so no crop recovers them).
+- [ ] Optional person-crop stage in hand extraction: take a box around the pose wrists and elbows (padded,
+  tracked across frames), run hand detection on the enlarged crop, and map the image landmarks back to
+  full-frame coordinates so the output format stays the same
+- [ ] Measure it on the ETRI sample: hand detection rate with and without the crop, and how far crop-mapped
+  image landmarks drift from full-frame ones on clips where both detect the hand
+- [ ] Make `scripts/extract_hand_landmarks.py` take input and output paths (it now ignores arguments, even
+  `--help`, and always rewrites `data/test_output/*_hands.npz`)
+
+#### 6.6 Packaging
 - [ ] Replace the placeholder author email in `pyproject.toml`
 - [x] Replace the placeholder clone address in the README
 - [ ] Decide how the optional dependencies of Phases 7 and 8 are grouped into extras

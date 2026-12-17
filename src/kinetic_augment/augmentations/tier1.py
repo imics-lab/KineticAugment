@@ -195,38 +195,78 @@ def resample_points(seq: np.ndarray, times: np.ndarray) -> np.ndarray:
 # --------------------------------------------------------------------------- camera
 
 
+SCALE_SMOOTH_FRAMES = 15  # ~0.5 s at 29.97 fps
+MIN_SCALE_POINTS = 3
+
+
 @dataclasses.dataclass(frozen=True)
 class WeakCamera:
     """
-    image = scale * world[..., :2] + offset[t], in MediaPipe's normalised image units.
+    image = scale * frame_scale[t] * world[..., :2] + offset[t], in normalised image units.
 
     One scale per axis for the clip (its sign carries any flip between the frames), one offset
     per frame because MediaPipe's world landmarks are re-centred on the hips every frame.
+    `frame_scale` (T,) is optional and scales `scale` per frame, for a person who walks towards
+    or away from the camera; it is normalised to median 1, so `scale` is the clip's reference.
     """
 
     scale: Tuple[float, float]
     offset: np.ndarray  # (T, 2)
     residual: float  # median distance of fit points from the image, normalised
+    frame_scale: Optional[np.ndarray] = None  # (T,), None = one scale for the clip
 
     def project(self, points: np.ndarray) -> np.ndarray:
         """(T, ..., 3) world points to (T, ..., 2) normalised image points."""
         points = np.asarray(points, dtype=np.float64)
         shape = (len(points),) + (1,) * (points.ndim - 2) + (2,)
-        return np.asarray(self.scale) * points[..., :2] + self.offset.reshape(shape)
+        scale = np.asarray(self.scale)
+        if self.frame_scale is not None:
+            scale = scale * np.asarray(self.frame_scale, dtype=np.float64).reshape(
+                shape[:-1] + (1,)
+            )
+        return scale * points[..., :2] + self.offset.reshape(shape)
 
     def resampled(self, times: np.ndarray) -> "WeakCamera":
         """The camera re-timed with a clip (for the duration augmentation)."""
         frames = np.arange(len(self.offset))
         offset = np.stack([np.interp(times, frames, self.offset[:, a]) for a in range(2)], -1)
-        return WeakCamera(self.scale, offset, self.residual)
+        frame_scale = self.frame_scale
+        if frame_scale is not None:
+            frame_scale = np.interp(times, frames, np.asarray(frame_scale, dtype=np.float64))
+        return WeakCamera(self.scale, offset, self.residual, frame_scale)
+
+    def take(self, index: np.ndarray) -> "WeakCamera":
+        """The camera for the frames `index` (integer array)."""
+        frame_scale = None if self.frame_scale is None else np.asarray(self.frame_scale)[index]
+        return WeakCamera(self.scale, np.asarray(self.offset)[index], self.residual, frame_scale)
 
     def world_shift(self, image_shift: Sequence[float]) -> np.ndarray:
-        """The world translation (z = 0) that moves the projection by `image_shift`."""
+        """
+        The world translation (z = 0) that moves the projection by `image_shift`.
+
+        Divides by the reference `scale`, so it is exact on frames at the clip's median scale;
+        with a `frame_scale` frame t moves by `image_shift * frame_scale[t]`.
+        """
         return np.array([image_shift[0] / self.scale[0], image_shift[1] / self.scale[1], 0.0])
 
 
+def _smooth_log_scale(scale: np.ndarray, frames: int) -> np.ndarray:
+    """Centred moving average of log(scale); the window shrinks symmetrically at the ends."""
+    log = np.log(scale)
+    half = max(int(frames), 1) // 2
+    out = np.empty_like(log)
+    for t in range(len(log)):
+        k = min(half, t, len(log) - 1 - t)
+        out[t] = log[t - k : t + k + 1].mean()
+    return np.exp(out)
+
+
 def fit_weak_camera(
-    world: np.ndarray, image: np.ndarray, pixel_size: Optional[Tuple[int, int]] = None
+    world: np.ndarray,
+    image: np.ndarray,
+    pixel_size: Optional[Tuple[int, int]] = None,
+    per_frame: bool = False,
+    smooth_frames: int = SCALE_SMOOTH_FRAMES,
 ) -> WeakCamera:
     """
     Least-squares weak-perspective camera from (T, N, 3) world to (T, N, 2) image points.
@@ -235,9 +275,17 @@ def fit_weak_camera(
     pixels, one scale serves both axes, as it should for square pixels; that holds up better
     when the camera is used far from the points it was fitted on.
 
+    `per_frame=True` (needs `pixel_size`) also gives each frame its own scale: the centred
+    least-squares scale of frames with at least `MIN_SCALE_POINTS` points (others take the
+    nearest frame's), smoothed as log(scale) with a centred moving average of `smooth_frames`.
+    The clip median is the reference `scale`; `frame_scale` is the ratio to it; offsets are
+    refitted per frame with the smoothed scale.
+
     Points not finite in both are ignored. A frame with fewer than two usable points gets the
     offset of the nearest frame that has them.
     """
+    if per_frame and pixel_size is None:
+        raise ValueError("per_frame needs pixel_size (one scale for both axes)")
     world = np.asarray(world, dtype=np.float64)[..., :2]
     image = np.asarray(image, dtype=np.float64)[..., :2]
     size = np.ones(2) if pixel_size is None else np.asarray(pixel_size, dtype=np.float64)
@@ -247,22 +295,42 @@ def fit_weak_camera(
     if not usable.any():
         raise ValueError("no frame has two points visible in both world and image")
     num, den = np.zeros(2), np.zeros(2)
+    frame_num, frame_den = np.zeros(len(world)), np.zeros(len(world))
     for t in np.flatnonzero(usable):
         w, i = world[t, ok[t]], image_px[t, ok[t]]
         w, i = w - w.mean(axis=0), i - i.mean(axis=0)
         num += (w * i).sum(axis=0)
         den += (w * w).sum(axis=0)
+        frame_num[t], frame_den[t] = (w * i).sum(), (w * w).sum()
     scale_px = num / den if pixel_size is None else np.full(2, num.sum() / den.sum())
+    frame_scale = None
+    per_px = scale_px
+    if per_frame:
+        good = (ok.sum(axis=1) >= MIN_SCALE_POINTS) & (frame_den > 0) & (frame_num > 0)
+        if not good.any():
+            raise ValueError(f"no frame has {MIN_SCALE_POINTS} usable points with a positive scale")
+        have = np.flatnonzero(good)
+        raw = np.empty(len(world))
+        raw[good] = frame_num[good] / frame_den[good]
+        for t in np.flatnonzero(~good):
+            raw[t] = raw[have[np.argmin(np.abs(have - t))]]
+        smooth = _smooth_log_scale(raw, smooth_frames)
+        reference = float(np.median(smooth))
+        frame_scale = smooth / reference
+        scale_px = np.full(2, reference)
+        per_px = smooth[:, None]
     offset = np.full((len(world), 2), np.nan)
     for t in np.flatnonzero(usable):
-        offset[t] = (image_px[t, ok[t]] - scale_px * world[t, ok[t]]).mean(axis=0) / size
+        s = per_px[t] if per_frame else per_px
+        offset[t] = (image_px[t, ok[t]] - s * world[t, ok[t]]).mean(axis=0) / size
     have = np.flatnonzero(usable)
     for t in np.flatnonzero(~usable):
         offset[t] = offset[have[np.argmin(np.abs(have - t))]]
     scale = scale_px / size
-    projected = scale * world + offset[:, None]
+    camera = WeakCamera((float(scale[0]), float(scale[1])), offset, 0.0, frame_scale)
+    projected = camera.project(np.concatenate([world, np.zeros(world.shape[:-1] + (1,))], -1))
     residual = float(np.median(np.linalg.norm(projected - image, axis=-1)[ok]))
-    return WeakCamera((float(scale[0]), float(scale[1])), offset, residual)
+    return dataclasses.replace(camera, residual=residual)
 
 
 def in_frame(uv: np.ndarray) -> np.ndarray:
@@ -286,9 +354,31 @@ def uncentre_range(uv: np.ndarray, limit: float) -> np.ndarray:
     return bounds
 
 
-def uncentre_shift(uv: np.ndarray, u: Sequence[float], limit: float) -> np.ndarray:
-    """The image shift for draw `u` in [0, 1)^2: uniform over the allowed range."""
-    bounds = uncentre_range(uv, limit)
+def uncentre_shift(
+    uv: np.ndarray,
+    u: Sequence[float],
+    limit: float,
+    frame_scale: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """
+    The image shift for draw `u` in [0, 1)^2: uniform over the allowed range.
+
+    With a camera `frame_scale` (T,) frame t realises `shift * frame_scale[t]`, so the range is
+    the intersection over frames of each frame's range divided by its scale; hands stay in
+    frame, and within `limit`, on every frame. `uv` is then (T, ..., 2).
+    """
+    if frame_scale is None:
+        bounds = uncentre_range(uv, limit)
+    else:
+        uv = np.asarray(uv)
+        bounds = np.array([[-limit, limit]] * 2, dtype=np.float64)
+        bounds[:, 0], bounds[:, 1] = -np.inf, np.inf
+        for t, fs in enumerate(np.asarray(frame_scale, dtype=np.float64)):
+            b = uncentre_range(uv[t], limit) / fs
+            bounds[:, 0] = np.maximum(bounds[:, 0], b[:, 0])
+            bounds[:, 1] = np.minimum(bounds[:, 1], b[:, 1])
+        bounds[:, 0] = np.minimum(bounds[:, 0], 0.0)
+        bounds[:, 1] = np.maximum(bounds[:, 1], 0.0)
     return bounds[:, 0] + np.asarray(u) * (bounds[:, 1] - bounds[:, 0])
 
 

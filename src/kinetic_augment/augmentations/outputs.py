@@ -15,12 +15,14 @@ a hand vertex moves with its (moved) hand joints, a forearm vertex partly, so th
 stretches and the hand stays on the wrist. The offset is zero when nothing was edited.
 
 The face is the observed face carried in the head joint's frame, put back on the posed head.
+In full-body mode (`clip.body_mode == "full"`) all 33 pose rows are read back
+(`pose_readback.read_pose`) with per-row observed and coarse masks.
 Then the clip's scene transform (and, when mirrored, the left/right relabelling) is applied to
 every point set, and the points are projected through the clip's weak camera if it has one.
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -34,13 +36,18 @@ from ..body_model.hand_model import (
     SMPLX_WRIST_JOINT,
     TIPS,
 )
+from ..body_model.pose_readback import POSE_VERTEX_IDS, read_pose
 from .clip import ClipData
 from .tier1 import POSE_MIRROR
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .contact import ContactTrack
 
 NUM_JOINTS = 55
 SIDES = ("left", "right")
 POSE_ARMS = slice(11, 17)  # MediaPipe pose: L/R shoulder, elbow, wrist
 SMPLX_ARMS = slice(16, 22)  # SMPL-X: the same six joints
+POSE_HAND_ROWS = ((17, 19, 21), (18, 20, 22))  # pose pinky, index, thumb of the left, right hand
 
 
 @dataclass(frozen=True, eq=False)
@@ -48,7 +55,11 @@ class ClipOutputs:
     """
     One clip's MediaPipe-layout outputs, after the scene transform. T frames.
 
-    `pose_world` fills only rows 11-16 (the arms); the other 27 are NaN. Hands are the posed
+    In arms mode `pose_world` fills only rows 11-16 (the arms); the other 27 are NaN, and
+    `pose_observed`, `pose_coarse` and `contact` are None. In full mode every row of a posed
+    frame is filled; `pose_observed` (T, 33) is true where the row was fitted from input and
+    `pose_coarse` where it was placed only coarsely (the head rows), both false on frames not
+    posed; `contact` is the clip's contact track (side-swapped when mirrored). Hands are the posed
     SMPL-X hands for every fitted frame, unfitted fingers included; `hand_valid` says which
     are fitted. `face_valid` and `hand_valid` are false wherever the body was not posed.
     """
@@ -67,6 +78,9 @@ class ClipOutputs:
     body_ok: np.ndarray  # (T,)
     times_s: np.ndarray  # (T,)
     vertices: Optional[List[Optional[np.ndarray]]]  # per frame (V, 3), None where not posed
+    pose_observed: Optional[np.ndarray] = None  # (T, 33) bool, full mode only
+    pose_coarse: Optional[np.ndarray] = None  # (T, 33) bool, full mode only
+    contact: Optional["ContactTrack"] = None
 
 
 def blendshape_mirror(names: Sequence[str]) -> np.ndarray:
@@ -234,7 +248,15 @@ def build_outputs(clip: ClipData, skeleton, keep_vertices: bool = False) -> Clip
     `face_local` on the posed head joint where `face_valid`. Unposed frames stay NaN. Then the
     clip's scene transform goes on every point set; when it mirrors, the pose rows, the hands
     (and `hand_valid`), the face rows (`face_mirror.FACE_MIRROR`) and the `*Left`/`*Right`
-    blendshapes swap sides. Image arrays come from the clip's camera, or are None without one.
+    blendshapes swap sides. Image arrays come from the clip's camera (`WeakCamera.project`, so
+    a per-frame scale applies), or are None without one.
+
+    Full mode (`clip.body_mode == "full"`) skins the fingertips plus `POSE_VERTEX_IDS` and fills
+    all 33 pose rows by `read_pose`. `pose_observed` is `clip.pose_observed` on posed frames,
+    with the pose hand rows 17/19/21 (left) and 18/20/22 (right) taken from `hand_valid` per
+    side; `pose_coarse` is `clip.pose_coarse` on posed frames. A mirror permutes both masks by
+    `POSE_MIRROR` and mirrors `clip.contact`. A clip with a contact track carries it in either
+    mode.
     """
     scene = clip.scene
     face_perm = _face_mirror() if scene.mirror else None
@@ -260,31 +282,46 @@ def build_outputs(clip: ClipData, skeleton, keep_vertices: bool = False) -> Clip
     head = np.full((T, 3), np.nan)
     vertices: Optional[List[Optional[np.ndarray]]] = [None] * T if keep_vertices else None
     tip_ids = _tip_ids()
+    full = clip.body_mode == "full"
+    skin_ids = np.concatenate([tip_ids, POSE_VERTEX_IDS]) if full else tip_ids
+    n_tips = len(tip_ids)
 
     for t in np.flatnonzero(posed):
         if keep_vertices:
             verts, joints = _skin(
                 arrays, v_shaped, clip.rotations[t], clip.transl[t], clip.rest_joints, offset
             )
-            tips = verts[tip_ids]
+            picked = verts[skin_ids]
             vertices[t] = scene.apply_points(verts)
         else:
-            tips, joints = _skin(
+            picked, joints = _skin(
                 arrays,
                 v_shaped,
                 clip.rotations[t],
                 clip.transl[t],
                 clip.rest_joints,
                 offset,
-                vertex_ids=tip_ids,
+                vertex_ids=skin_ids,
             )
-        pose[t, POSE_ARMS] = joints[SMPLX_ARMS]
+        tips = picked[:n_tips]
+        if full:
+            pose[t] = read_pose(joints, picked[n_tips:])
+        else:
+            pose[t, POSE_ARMS] = joints[SMPLX_ARMS]
         for s, side in enumerate(SIDES):
             hands[t, s] = hand_points(joints, tips[5 * s : 5 * s + 5], side)
         head[t] = joints[HEAD]
         if face_valid[t]:
             rotation = global_rotations(clip.rotations[t], parents)[HEAD]
             face[t] = from_head_frame(clip.face_local[t], rotation, joints[HEAD])
+
+    pose_observed = pose_coarse = None
+    if full:
+        pose_observed = np.asarray(clip.pose_observed, dtype=bool) & posed[:, None]
+        for s in range(2):  # before the mirror swaps hand_valid
+            pose_observed[:, list(POSE_HAND_ROWS[s])] = hand_valid[:, s, None]
+        pose_coarse = np.asarray(clip.pose_coarse, dtype=bool) & posed[:, None]
+    contact = clip.contact
 
     pose, hands = scene.apply_points(pose), scene.apply_points(hands)
     face, head = scene.apply_points(face), scene.apply_points(head)
@@ -295,6 +332,11 @@ def build_outputs(clip: ClipData, skeleton, keep_vertices: bool = False) -> Clip
         hand_valid = hand_valid[:, ::-1].copy()
         face = face[:, face_perm]
         blendshapes = blendshapes[:, blendshape_mirror(clip.blendshape_names)]
+        if full:
+            pose_observed = pose_observed[:, POSE_MIRROR]
+            pose_coarse = pose_coarse[:, POSE_MIRROR]
+        if contact is not None:
+            contact = contact.mirror()
 
     camera = clip.camera
     return ClipOutputs(
@@ -312,4 +354,7 @@ def build_outputs(clip: ClipData, skeleton, keep_vertices: bool = False) -> Clip
         body_ok=np.array(clip.body_ok, dtype=bool, copy=True),
         times_s=np.array(clip.times_s, dtype=np.float64, copy=True),
         vertices=vertices,
+        pose_observed=pose_observed,
+        pose_coarse=pose_coarse,
+        contact=contact,
     )

@@ -10,3 +10,8 @@
 
 # Keep the directory structure
 !.gitignore
+
+# Object/contact experiments (SAM 2, Depth Anything V2): weights and Hugging Face snapshot files
+*.safetensors
+/depth_anything_v2_small/*
+!/depth_anything_v2_small/index.md
