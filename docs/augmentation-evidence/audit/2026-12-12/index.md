@@ -2,6 +2,8 @@
 
 Run of [`../../Glossary_Audit_Prompt.md`](../../Glossary_Audit_Prompt.md) over all 20 families of the week-6 glossary. Verifiers and reviewers ran on Sonnet; idea agents and the merger on the session model.
 
+The working folders `verify/`, `ideas/` and `review/` are not committed; the report and the patch cite them as the basis for each change.
+
 | Path | Description |
 |---|---|
 | `verify/` | One JSON + summary per shard: citation verdicts, extra evidence, label and works verdicts (Prompt 2) |
